@@ -66,13 +66,14 @@ Vì khung Mock API + UI + Tests đã có sẵn trong repo, bạn có thể làm 
     5. **Lưu vết hệ thống:** Ghi 1 dòng vào bảng `predictions` trong DB rồi trả `PredictResponse`.
   - Triển khai `get_history(limit)` đọc từ bảng `predictions` (join với `rating_snapshots` mới nhất nếu có điểm thật).
 
-- **Bước 2.2: Xử lý lỗi & Trải nghiệm người dùng (Graceful Degradation)**
+- **Bước 2.2: Xử lý lỗi, Truyền tải minh bạch & Hỗ trợ linh hoạt Wave 0**
   - Bọc xử lý ngoại lệ ở tầng API để không bao giờ văng lỗi `500 Internal Server Error` trần trụi ra màn hình demo.
+  - **Hiển thị minh bạch nguồn dữ liệu & mốc `as_of_date`:** Trả đúng `as_of_date` (hỗ trợ cả truy vấn đúng ngày chiếu `t₀ = 0` và truy vấn phim sắp chiếu `T-7` cho TV4 chạy Prospective Eval) và điền rõ `data_source` trong `PredictResponse` (ví dụ `"ondemand_wikidata_imdb"`, hoặc `"ondemand_tmdb_fallback"` nếu TV1 bật fallback TMDB ở Wave 2/3) — giữ nguyên **Prediction API Contract** không thay đổi cấu trúc JSON.
 
 ### Wave 3 — Docker Compose, CI/CD & Kịch bản Demo Live
 
 - **Bước 3.1: Hoàn thiện Docker ([Dockerfile](../../Dockerfile), [docker-compose.yml](../../docker-compose.yml))**
-  - Bổ sung service `postgres` (hoặc giữ DuckDB volume mount nếu nhóm chốt ở Wave 0) và kiểm tra `docker compose up --build` chạy thông suốt cả `mlflow`, `api`, `ui`.
+  - Bổ sung service `postgres` (hoặc giữ DuckDB volume mount nếu nhóm chốt ở Wave 0), truyền biến môi trường tùy chọn (ví dụ `TMDB_API_KEY=${TMDB_API_KEY:-}` nếu TV1 bật fallback ở Wave 2/3) và kiểm tra `docker compose up --build` chạy thông suốt cả `mlflow`, `api`, `ui`.
 
 - **Bước 3.2: Kiểm tra GitHub Actions CI ([.github/workflows/ci.yml](../../.github/workflows/ci.yml))**
   - Đảm bảo CI chạy `uv sync` $\rightarrow$ `uv run ruff check .` $\rightarrow$ `uv run pytest -v` xanh trên mọi Pull Request của 5 thành viên.

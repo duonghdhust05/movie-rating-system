@@ -53,7 +53,8 @@ SCHEMA_SQL_STATEMENTS: tuple[str, ...] = (
         countries VARCHAR,
         production_companies VARCHAR,
         plot_summary VARCHAR,
-        infobox_json VARCHAR
+        infobox_json VARCHAR,
+        data_source VARCHAR DEFAULT 'wikidata_wikipedia'
     );
     """,
     """
@@ -67,7 +68,8 @@ SCHEMA_SQL_STATEMENTS: tuple[str, ...] = (
         y_hat DOUBLE NOT NULL,
         ci_lower DOUBLE NOT NULL,
         ci_upper DOUBLE NOT NULL,
-        explanation_json VARCHAR
+        explanation_json VARCHAR,
+        data_source VARCHAR
     );
     """,
 )

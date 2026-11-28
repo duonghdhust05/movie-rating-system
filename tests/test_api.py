@@ -29,6 +29,15 @@ def test_predict_valid_request_matches_contract():
     assert "model_version" in data
 
 
+def test_predict_accepts_custom_as_of_date_for_prospective_t7():
+    resp = client.post(
+        "/predict",
+        json={"title": "Upcoming Movie", "release_year": 2026, "as_of_date": "2026-12-01"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["as_of_date"] == "2026-12-01"
+
+
 def test_predictions_history_endpoint():
     resp = client.get("/predictions/history")
     assert resp.status_code == 200

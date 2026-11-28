@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     MODELS_DIR: Path = Path("models")
     REPORTS_DIR: Path = Path("docs/reports")
 
-    # Thoi diem du doan t0 mac dinh = 0 (ngay cong chieu); -7 neu chot T-7
+    # Quyet dinh Wave 0: t0 = 0 (ngay cong chieu); van cho phep truyen as_of_date T-7 o Wave 3
     PREDICTION_OFFSET_DAYS: int = 0
     MIN_NUM_VOTES: int = 100
     MIN_RELEASE_YEAR: int = 2015
@@ -45,15 +45,24 @@ class Settings(BaseSettings):
     USE_MOCK: bool = True
 
     # Cau hinh crawler Wikimedia / Wikidata (TV1)
-    WIKIDATA_USER_AGENT: str = "HUST-MovieRatingProject/0.1 (contact@team.edu.vn)"
+    WIKIDATA_USER_AGENT: str = "HUST-MovieRatingProject/0.1 (aimsitss20252@gmail.com)"
     REQUEST_TIMEOUT: int = 30
     BATCH_SIZE: int = 50
     CRAWL_SLEEP_SECONDS: float = 1.5
+
+    # Quyet dinh Wave 0: chua dung TMDB o Wave 1; chi bat fallback o Wave 2/3 khi can
+    ENABLE_TMDB_FALLBACK: bool = False
+    TMDB_API_KEY: str = ""
 
     # MLflow & API (TV4 & TV5)
     MLFLOW_TRACKING_URI: str = "sqlite:///mlflow.db"
     MLFLOW_EXPERIMENT_NAME: str = "movie-rating-2026"
     API_BASE_URL: str = "http://localhost:8000"
+
+    @property
+    def tmdb_fallback_enabled(self) -> bool:
+        """Chi kich hoat TMDB fallback khi bat co va co TMDB_API_KEY hop le."""
+        return self.ENABLE_TMDB_FALLBACK and bool(self.TMDB_API_KEY.strip())
 
 
 settings = Settings()

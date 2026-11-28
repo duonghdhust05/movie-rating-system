@@ -88,8 +88,11 @@ Các file stub trong `src/movierating/preparation/` đã tạo sẵn. Bạn có 
   - `fit_transform_batch(db_conn)`: chạy toàn bộ DB, lưu artifact phụ trợ (`models/pca_model.joblib`, `models/people_history_latest.parquet`) và xuất `data/processed/feature_table.parquet`.
   - `transform_single_movie(raw_movie, db_conn)`: nhận dict từ `TV1.fetch_movie_ondemand()`, tra lịch sử đạo diễn/diễn viên trong DB tính đến `as_of_date`, áp dụng đúng bộ `cleaners` + `PCA` đã fit, trả về **đúng 1 dòng DataFrame khớp 100% tên và thứ tự cột với lúc train**.
 
-### Wave 3 — Tối ưu hiệu năng cho Demo Live
+### Wave 3 — Tối ưu hiệu năng & Cơ chế linh hoạt (Đã chốt ở Wave 0)
 - **Bước 3.1:** Đo thời gian chạy `transform_single_movie()`, đảm bảo `< 2 giây` (cache `all-MiniLM-L6-v2` và PCA model trong RAM khi FastAPI khởi động).
+- **Bước 3.2: Quy tắc linh hoạt theo quyết định Wave 0 (Bảo toàn Anti-Leakage & Contract):**
+  - **Ngưỡng lọc `MIN_NUM_VOTES = 100`:** Dùng thống nhất để lọc cohort `train/val/test` và lọc lịch sử phim của đạo diễn/diễn viên (`other_num_votes >= settings.MIN_NUM_VOTES`). Tuyệt đối **không** đưa `num_votes` vào vector đặc trưng `X`. Nếu TV3 yêu cầu thử nghiệm `sample_weight = log1p(num_votes)` ở Wave 2, TV2 có thể xuất kèm cột metadata riêng `eval_num_votes` (hoặc giữ ở bảng `rating_snapshots`), nhưng phải đảm bảo `assert_no_forbidden_columns()` vẫn chặn `num_votes` khỏi tập feature đưa vào model.
+  - **Tương thích với mốc `T-7` (Prospective 2026) & TMDB Fallback (nếu TV1 kích hoạt):** `FeatureTransformer.transform_single_movie(raw_movie, db_conn)` đọc theo **Raw Data Contract** chuẩn (`as_of_date`, `budget_amount`, `budget_currency`, `plot_summary`), không phụ thuộc việc dữ liệu đến từ Wikipedia hay TMDB fallback. Nhờ đó dù TV1 bật TMDB fallback hay TV4/TV5 truyền phim sắp chiếu `T-7`, pipeline của TV2 không cần sửa đổi kiến trúc.
 
 ---
 

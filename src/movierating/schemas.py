@@ -21,6 +21,10 @@ class WikiMovieRecord(BaseModel):
     production_companies: list[str] = Field(default_factory=list)
     plot_summary: str | None = None
     infobox_json: str | None = None
+    data_source: str = Field(
+        default="wikidata_wikipedia",
+        description="Nguon du lieu (wikidata_wikipedia | tmdb_fallback).",
+    )
 
     @field_validator("tconst")
     @classmethod
@@ -52,6 +56,10 @@ class PredictRequest(BaseModel):
     imdb_id: str | None = Field(default=None, description="Ma IMDb, vi du 'tt15398776'")
     title: str | None = Field(default=None, description="Ten phim neu chua biet IMDb ID")
     release_year: int | None = Field(default=None, ge=1900, le=2035)
+    as_of_date: date | None = Field(
+        default=None,
+        description="Moc thoi gian as-of tuy chon (vd T-7 cho Prospective Eval Wave 3).",
+    )
 
     @model_validator(mode="after")
     def require_imdb_id_or_title(self) -> "PredictRequest":

@@ -20,6 +20,10 @@ services:
     environment:
       - USE_MOCK=${USE_MOCK:-true}
       - DATABASE_URL=${DATABASE_URL:-duckdb:///data/movierating.duckdb}
+      - PREDICTION_OFFSET_DAYS=${PREDICTION_OFFSET_DAYS:-0}
+      - MIN_NUM_VOTES=${MIN_NUM_VOTES:-100}
+      - ENABLE_TMDB_FALLBACK=${ENABLE_TMDB_FALLBACK:-false}
+      - TMDB_API_KEY=${TMDB_API_KEY:-}
       - MLFLOW_TRACKING_URI=http://mlflow:5000
     volumes:
       - ./data:/app/data

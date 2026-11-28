@@ -57,7 +57,7 @@ Các file khung trong `src/movierating/evaluation/` đã tạo sẵn. Bạn có 
 
 - **Bước 1.2: Viết Module Đánh Giá Chi Tiết ([src/movierating/evaluation/metrics.py](../../src/movierating/evaluation/metrics.py))**
   - Trả về: `mae`, `rmse`, `r2`, `within_0_5_pct`, `within_1_0_pct`.
-  - `evaluate_by_slices(df)`: tính `MAE` riêng cho từng `genre` lớn, cho phim `is_budget_missing == True/False`, và theo từng năm.
+  - `evaluate_by_slices(df)`: tính `MAE` riêng cho từng `genre` lớn, cho phim `is_budget_missing == True/False`, theo từng năm, và **theo phân tầng số lượt vote** (ví dụ `100 <= num_votes < 1000` vs `num_votes >= 1000`) để kiểm chứng độ ổn định của ngưỡng `MIN_NUM_VOTES = 100` đã chốt ở Wave 0.
 
 ### Wave 2 — SHAP Explainability, Conformal Prediction & Error Analysis
 
@@ -76,11 +76,11 @@ Các file khung trong `src/movierating/evaluation/` đã tạo sẵn. Bạn có 
   - Hoàn thiện `export_top_errors(df_test, output_path, top_n=20)` để lọc 20 phim dự đoán sai lệch lớn nhất.
   - Phân loại nguyên nhân (ví dụ: phim bị review-bomb, phim độc lập đạo diễn mới, phim thiếu budget) $\rightarrow$ gửi feedback cho TV2/TV3 và đưa vào slide Final.
 
-### Wave 3 — Prospective Live Evaluation & Drift Monitoring
+### Wave 3 — Prospective Live Evaluation (`t₀ = 0` & linh hoạt `T-7`) & Drift Monitoring
 
 - **Bước 3.1: Đánh giá phim mới cuối 2026 ([src/movierating/evaluation/prospective.py](../../src/movierating/evaluation/prospective.py))**
-  - Chọn 10–20 phim mới ra rạp/sắp chiếu (cuối 2026), gọi API dự đoán của TV5 để ghi vào bảng `predictions` (đóng băng `predicted_at` và `y_hat`).
-  - Sau 1–3 tuần, chạy `evaluate_prospective_predictions(db_conn)` đối chiếu `predictions` với `rating_snapshots` mới nhất từ TV1, xuất bảng **Predicted vs. Actual** (`MAE` thực tế, tỷ lệ rơi vào `confidence_interval`).
+  - Chọn 10–20 phim mới ra rạp/sắp chiếu (cuối 2026), ưu tiên kết hợp cả phim **sắp công chiếu (`T-7`, trước ngày chiếu)** lẫn phim vừa ra rạp (`t₀ = 0`, khi chưa đủ vote IMDb), gọi API dự đoán của TV5 để ghi vào bảng `predictions` (đóng băng `predicted_at` và `as_of_date`, `y_hat`). Đây là cơ chế linh hoạt đã chốt ở Wave 0 giúp chứng minh hệ thống chạy thực tế trước phát hành mà không cần crawl lại dữ liệu cũ.
+  - Sau 1–3 tuần (khi phim đạt tối thiểu `MIN_NUM_VOTES = 100`), chạy `evaluate_prospective_predictions(db_conn)` đối chiếu `predictions` với `rating_snapshots` mới nhất từ TV1, xuất bảng **Predicted vs. Actual** (`MAE` thực tế, tỷ lệ rơi vào `confidence_interval`).
 
 - **Bước 3.2: Báo cáo Data Drift ([src/movierating/evaluation/drift.py](../../src/movierating/evaluation/drift.py))**
   - Dùng `scipy.stats.ks_2samp` trong `compute_feature_drift()` so sánh phân bố `runtime_minutes`, `budget_usd`, `director_prev_avg_rating` giữa Train (`<= 2023`) và Test/Live (`2025–2026`).

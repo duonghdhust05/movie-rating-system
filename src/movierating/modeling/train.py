@@ -14,11 +14,23 @@ def split_by_year(
     raise NotImplementedError("TODO(TV3): Cai dat split_by_year")
 
 
-def train_lgbm_baseline(X_train: pd.DataFrame, y_train: pd.Series) -> Any:
-    """Huan luyen LGBMRegressor co ban va tra ve model da fit."""
+def train_lgbm_baseline(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    sample_weight: pd.Series | None = None,
+) -> Any:
+    """Huan luyen LGBMRegressor co ban (ho tro sample_weight tuy chon tren Val) va tra model."""
     raise NotImplementedError("TODO(TV3): Cai dat train_lgbm_baseline")
 
 
-def train_and_compare_models(feature_path: Path, report_path: Path) -> pd.DataFrame:
-    """So sanh GenreMean, RandomForest, LightGBM, XGBoost, CatBoost tren Val 2024."""
+def train_and_compare_models(
+    feature_path: Path,
+    report_path: Path,
+    use_vote_weights: bool = False,
+) -> pd.DataFrame:
+    """So sanh GenreMean, RandomForest, LightGBM, XGBoost, CatBoost tren Val 2024.
+
+    Khi use_vote_weights=True, dung log1p(eval_num_votes) lam sample_weight (ngoai X)
+    de kiem thu do nhay cua nguong MIN_NUM_VOTES=100 ma khong gay Data Leakage.
+    """
     raise NotImplementedError("TODO(TV3): Cai dat train_and_compare_models")

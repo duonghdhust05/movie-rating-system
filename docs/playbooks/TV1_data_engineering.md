@@ -91,9 +91,16 @@ Khung `config.py`, `schemas.py` và `storage/db.py` đã tạo sẵn trong repo.
     3. Gọi `fetch_wikidata_batch([imdb_id])` + `fetch_wiki_revision_asof(...)` với `timeout=8s`.
     4. Lưu vào DB và trả về dict chuẩn **Raw Data Contract** cho TV2/TV5.
 
-### Wave 3 — Lập lịch tự động & Giám sát
+### Wave 3 — Lập lịch tự động, Giám sát & Mở rộng linh hoạt (Đã chốt ở Wave 0)
 - **Bước 3.1: Job cập nhật `rating_snapshots` ([src/movierating/ingestion/snapshot_job.py](../../src/movierating/ingestion/snapshot_job.py))**
   - Hoàn thiện `run_rating_snapshot_job(db_conn)` chạy định kỳ tải lại `title.ratings.tsv.gz` và nối thêm dòng mới vào `rating_snapshots` cho các phim có trong `predictions` (để TV4 đối chiếu điểm dự đoán với điểm thật).
+
+- **Bước 3.2: Cơ chế linh hoạt theo quyết định Wave 0 (Không phá vỡ Raw Data Contract)**
+  - **Hỗ trợ linh hoạt mốc `t₀` (`PREDICTION_OFFSET_DAYS = 0` mặc định, `T-7` cho Prospective Eval):** Luôn giữ `as_of_date: date` là tham số truyền vào trong `fetch_wiki_revision_asof()` và `fetch_movie_ondemand()`. Khi TV4/TV5 gọi dự đoán thử nghiệm phim sắp chiếu cuối 2026 (trước ngày công chiếu 7 ngày), hệ thống tự động lấy revision tính tới `as_of_date` đó mà không cần chỉnh lại batch dữ liệu cũ 2015–2025.
+  - **Cơ chế TMDB Fallback (Kích hoạt có điều kiện ở cuối Wave 2 / Wave 3):** Wave 1 **chưa dùng TMDB API** để đảm bảo tốc độ và tính chuẩn mực `as-of t₀` của Wikipedia. Tuy nhiên, sau khi xuất `docs/reports/acquisition_stats.json`, nếu nhận thấy:
+    1. Tỷ lệ có `budget` trên tập batch quá thấp (`< 20%`), **hoặc**
+    2. `fetch_movie_ondemand()` thường xuyên không tìm thấy phim mới năm 2026 trên Wikidata/Wikipedia (`MovieNotFoundError`),
+    TV1 có thể bổ sung module fallback tùy chọn tại [src/movierating/ingestion/tmdb.py](../../src/movierating/ingestion/tmdb.py) (bật bằng `ENABLE_TMDB_FALLBACK=true` và `TMDB_API_KEY` trong `.env`, tuyệt đối không commit key lên Git) chỉ để điền khuyết `budget` / `release_date` / thông tin phim mới 2026, và **vẫn chuẩn hóa đầu ra về đúng schema `WikiMovieRecord` / bảng `wiki_revisions`** (ưu tiên Wikidata/Wikipedia `as-of t₀` trước, TMDB chỉ làm nguồn dự phòng và ghi rõ vào `data_source="tmdb_fallback"`).
 
 ---
 

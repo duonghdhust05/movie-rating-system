@@ -93,8 +93,11 @@ Các file khung trong `src/movierating/modeling/` đã tạo sẵn. Bạn có th
   - Dùng `optuna` chạy 30–50 trials tối ưu `learning_rate`, `num_leaves`, `max_depth`, `min_child_samples`, `subsample` **CHỈ TRÊN `Val 2024`**.
   - Train lại mô hình tốt nhất trên `Train + Val (<= 2024)` (sau khi đã chốt hyperparameters) rồi lưu artifact vào `models/best_model.joblib` và đẩy run lên MLflow cho TV4.
 
-### Wave 3 — Cải tiến theo Error Analysis
+### Wave 3 — Cải tiến theo Error Analysis & Kiểm thử độ nhạy (Đã chốt ở Wave 0)
 - **Bước 3.1:** Nhận danh sách 20 phim dự đoán lệch nhất trên tập `Test 2025` từ **TV4** (ví dụ hay đoán hụt phim tài liệu hoặc phim thiếu budget), phối hợp với TV2 bổ sung feature hoặc điều chỉnh `sample_weight` nếu cần.
+- **Bước 3.2: Cơ chế linh hoạt theo quyết định Wave 0:**
+  - **Chứng minh ngưỡng `MIN_NUM_VOTES = 100` & Thử nghiệm độ nhạy:** Từ Wave 1, biểu đồ EDA #1 (`num_votes >= 100` vs `< 100`) đóng vai trò bằng chứng định lượng bảo vệ lựa chọn ngưỡng `100`. Ở Wave 2/3, trên tập **`Val 2024`** (vẫn khóa chặt `Test 2025`), TV3 có thể chạy thêm 1 thí nghiệm phụ so sánh model train thường với model dùng `sample_weight = log1p(num_votes)` (tính từ metadata ngoài `X`, **không** đưa `num_votes` vào feature) để xem có cải thiện MAE trên các phim phổ biến hay không.
+  - **Tái chạy Ablation nếu TV1 bật TMDB Fallback:** Nếu ở cuối Wave 2 / Wave 3 TV1 bổ sung được dữ liệu `budget` từ TMDB fallback, TV3 chỉ cần chạy lại nhanh **Config C** trong `ablation.py` và log lên MLflow để đo mức cải thiện MAE trước/sau khi bổ sung nguồn dữ liệu.
 
 ---
 

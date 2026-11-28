@@ -42,10 +42,11 @@ class MockPredictionService:
         resolved_title = req.title or f"Sample Movie ({req.imdb_id})"
         resolved_id = req.imdb_id or "tt0000000"
         year = req.release_year or 2026
+        resolved_as_of = req.as_of_date or date(year, 7, 15)
         return PredictResponse(
             imdb_id=resolved_id,
             title=resolved_title,
-            as_of_date=date(year, 7, 15),
+            as_of_date=resolved_as_of,
             predicted_rating=7.45,
             confidence_interval=ConfidenceInterval(lower=6.75, upper=8.15, coverage=0.80),
             top_factors=[
@@ -63,11 +64,16 @@ class MockPredictionService:
 
 
 class RealPredictionService:
-    """Service tich hop that: TV1 fetch_movie_ondemand -> TV2 FeatureTransformer -> TV4 Model/SHAP."""
+    """Service tich hop that: TV1 fetch_movie_ondemand -> TV2 FeatureTransformer -> TV4 Model/SHAP.
+
+    Truyen req.as_of_date (neu co, vd T-7) xuong TV1/TV2 va giu nguyen data_source
+    ('ondemand_wikidata_imdb' hoac 'ondemand_tmdb_fallback') trong PredictResponse.
+    """
 
     def predict(self, req: PredictRequest) -> PredictResponse:
         raise NotImplementedError(
-            "TODO(TV5 - Wave 2): Noi TV1.fetch_movie_ondemand + TV2.FeatureTransformer + TV4.MLflow/SHAP"
+            "TODO(TV5 - Wave 2): Noi TV1.fetch_movie_ondemand + TV2.FeatureTransformer "
+            "+ TV4.MLflow/SHAP"
         )
 
     def get_history(self, limit: int = 50) -> list[dict[str, Any]]:

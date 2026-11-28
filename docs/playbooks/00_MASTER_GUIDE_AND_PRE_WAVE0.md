@@ -127,16 +127,17 @@ Giải pháp chuẩn công nghiệp đã được cài đặt sẵn trong [src/m
 }
 ```
 
-### 3. Agenda Họp Wave 0 (Tối đa 30 phút để chốt chính thức)
-Trong buổi họp Wave 0, nhóm trưởng chỉ cần lướt bảng này và đánh dấu **Giữ Default** hay **Đổi**:
+### 3. Quyết định Wave 0 đã chốt & Lộ trình linh hoạt
 
-| # | Quyết định | Mặc định v0.1 | Nếu họp quyết định ĐỔI thì sửa ở đâu? |
+Nhóm đã chốt giữ bộ **Mặc định v0.1** làm cấu hình chính thức để toàn bộ 5 thành viên triển khai song song ngay lập tức mà không cần sửa code/test nền tảng (`test_contracts.py` và `test_api.py` giữ nguyên trạng thái xanh):
+
+| # | Quyết định | Chốt chính thức (Wave 0) | Cơ chế linh hoạt ở Wave 2 / Wave 3 (không phá vỡ Contract) |
 | :--- | :--- | :--- | :--- |
-| 1 | Mốc dự đoán `t₀` | `PREDICTION_OFFSET_DAYS = 0` (ngày chiếu) | Sửa 1 dòng trong `src/movierating/config.py` (ví dụ `-7`). |
-| 2 | Database chính | DuckDB + Parquet (dev), Postgres (Docker) | Đổi biến `DATABASE_URL` trong `.env`. |
-| 3 | Có dùng TMDB API? | Chưa bắt buộc ở Wave 1 (chỉ IMDb + Wikidata/Wiki) | Thêm biến `TMDB_API_KEY` cho TV1 mở rộng connector. |
-| 4 | Ngưỡng lọc `numVotes` cho train/test | `MIN_NUM_VOTES = 100` | Sửa 1 hằng số trong `src/movierating/config.py` (TV2). |
-| 5 | Giao diện Web UI | Streamlit (MVP nhanh, thuần Python) | Nếu đổi frontend thì chỉ TV5 đổi thư mục `ui/`, API Contract giữ nguyên. |
+| 1 | Mốc dự đoán `t₀` | **Giữ Default `PREDICTION_OFFSET_DAYS = 0`** (đúng ngày công chiếu) | Toàn bộ hàm nhận `as_of_date` động; ở **Wave 3 (Prospective Eval)**, TV4/TV5 vẫn test được các phim sắp chiếu (`T-7`) mà không phải crawl lại dữ liệu cũ 2015–2025. |
+| 2 | Database chính | **DuckDB + Parquet** (local dev), **PostgreSQL** (Docker Wave 3) | Đổi biến `DATABASE_URL` trong `.env` / `docker-compose.yml`. |
+| 3 | Có dùng TMDB API? | **Chưa bắt buộc ở Wave 1** (chỉ IMDb TSV + Wikidata/Wikipedia `as-of t₀`) | Nếu `acquisition_stats.json` (TV1) cho thấy tỷ lệ có `budget` quá thấp (`< 20%`) hoặc phim mới 2026 hay miss, TV1 mở rộng connector TMDB làm **fallback** ở cuối Wave 2 / Wave 3 qua `TMDB_API_KEY` trong `.env`. |
+| 4 | Ngưỡng lọc `numVotes` | **Giữ Default `MIN_NUM_VOTES = 100`** | TV3 chứng minh bằng biểu đồ EDA (`< 100` vs `>= 100`) & thử nghiệm độ nhạy (`sample_weight`); TV4 đánh giá tách riêng slice `100–999` vs `>= 1000` votes. |
+| 5 | Giao diện Web UI | **Streamlit** (MVP 3 tab) | Nếu đổi frontend, chỉ TV5 đổi thư mục `ui/`, giữ nguyên Prediction API Contract. |
 
 ---
 
