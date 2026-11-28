@@ -1,0 +1,38 @@
+services:
+  # TODO(TV5 - Wave 3): Bo sung service postgres va doi DATABASE_URL sang postgresql+psycopg://...
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.14.3
+    ports:
+      - "5000:5000"
+    command: >
+      mlflow server
+      --host 0.0.0.0
+      --port 5000
+      --backend-store-uri sqlite:///mlflow/mlflow.db
+      --default-artifact-root /mlflow/artifacts
+    volumes:
+      - ./mlruns:/mlflow
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - USE_MOCK=${USE_MOCK:-true}
+      - DATABASE_URL=${DATABASE_URL:-duckdb:///data/movierating.duckdb}
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+    depends_on:
+      - mlflow
+
+  ui:
+    build: .
+    ports:
+      - "8501:8501"
+    environment:
+      - API_BASE_URL=http://api:8000
+    command: ["uv", "run", "streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    depends_on:
+      - api

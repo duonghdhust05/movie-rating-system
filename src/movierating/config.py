@@ -1,0 +1,59 @@
+"""Cau hinh trung tam & Draft Contracts v0.1 cho toan bo he thong."""
+
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+FORBIDDEN_LEAKAGE_COLUMNS: frozenset[str] = frozenset(
+    {
+        "num_votes",
+        "numVotes",
+        "average_rating",
+        "averageRating",
+        "target_rating",
+        "worldwide_gross",
+        "domestic_gross",
+        "awards",
+        "num_user_reviews",
+        "num_critic_reviews",
+    }
+)
+
+
+class Settings(BaseSettings):
+    """Cau hinh ung dung doc tu bien moi truong / file .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    DATABASE_URL: str = "duckdb:///data/movierating.duckdb"
+    RAW_DIR: Path = Path("data/raw")
+    SAMPLE_DIR: Path = Path("data/sample")
+    PROCESSED_DIR: Path = Path("data/processed")
+    MODELS_DIR: Path = Path("models")
+    REPORTS_DIR: Path = Path("docs/reports")
+
+    # Thoi diem du doan t0 mac dinh = 0 (ngay cong chieu); -7 neu chot T-7
+    PREDICTION_OFFSET_DAYS: int = 0
+    MIN_NUM_VOTES: int = 100
+    MIN_RELEASE_YEAR: int = 2015
+
+    # Che do Mock cho TV5 phat trien song song tu Wave 1
+    USE_MOCK: bool = True
+
+    # Cau hinh crawler Wikimedia / Wikidata (TV1)
+    WIKIDATA_USER_AGENT: str = "HUST-MovieRatingProject/0.1 (contact@team.edu.vn)"
+    REQUEST_TIMEOUT: int = 30
+    BATCH_SIZE: int = 50
+    CRAWL_SLEEP_SECONDS: float = 1.5
+
+    # MLflow & API (TV4 & TV5)
+    MLFLOW_TRACKING_URI: str = "sqlite:///mlflow.db"
+    MLFLOW_EXPERIMENT_NAME: str = "movie-rating-2026"
+    API_BASE_URL: str = "http://localhost:8000"
+
+
+settings = Settings()

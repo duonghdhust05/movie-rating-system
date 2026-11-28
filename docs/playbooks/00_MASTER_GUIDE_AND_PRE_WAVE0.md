@@ -1,0 +1,187 @@
+# Master Guide & Pre-Wave-0 Self-Start (2026–2027)
+
+> **Dành cho ai?** Toàn bộ 5 thành viên dự án **Movie Rating Prediction System** — đặc biệt là những bạn lần đầu làm dự án Data Science/ML hoặc chưa quen kiến trúc hệ thống.
+> **Mục tiêu:** Đọc xong tài liệu này, bạn có thể **tự cài đặt môi trường, hiểu rõ toàn bức tranh dự án, biết chính xác mình làm gì ngay hôm nay (trước cả buổi họp chốt Wave 0)** và cách phối hợp với 4 người còn lại trên cùng một cấu trúc repository thống nhất.
+
+---
+
+## Phần A — High-Level: Dự án này làm gì? (Giải thích từ con số 0)
+
+### 1. Bài toán thực tế bằng ngôn ngữ đời thường
+Hãy tưởng tượng bạn là **nhà phát hành phim hoặc nền tảng chiếu phim**. Trước khi một bộ phim mới ra rạp (chưa ai xem, chưa có điểm IMDb), bạn có thông tin cơ bản: *đạo diễn là ai, 3 diễn viên chính là ai, thể loại gì, ngân sách bao nhiêu, dài mấy phút, nội dung tóm tắt ra sao*.
+
+Hệ thống của chúng ta trả lời câu hỏi:
+> **"Với những thông tin biết được TRƯỚC ngày công chiếu `t₀`, bộ phim mới này nhiều khả năng đạt khoảng mấy điểm IMDb (ví dụ `6.8 ± 0.7`), và yếu tố nào kéo điểm lên/xuống?"**
+
+**Điểm khác biệt của một hệ thống ML thực chiến (2026–2027) so với cách làm notebook offline thông thường:**
+- Một bài tập notebook offline chỉ đọc file tĩnh có sẵn, chạy vài dòng model rồi để đó — thậm chí dễ mắc sai lầm nghiêm trọng là dùng doanh thu hay số lượt vote (những thứ **chỉ có SAU khi phim đã chiếu**) để "đoán" điểm (gọi là **Data Leakage**).
+- Dự án của nhóm được thiết kế từ đầu như một **hệ thống sản phẩm chạy thật (End-to-End ML System)**: người dùng nhập 1 bộ phim mới ngoài thực tế $\rightarrow$ hệ thống tự đi lấy dữ liệu hợp pháp tại thời điểm `t₀` $\rightarrow$ biến đổi thành đặc trưng $\rightarrow$ dự đoán kèm khoảng tin cậy và giải thích SHAP $\rightarrow$ lưu lại lịch sử vào DB để sau vài tuần đối chiếu với điểm IMDb thật.
+
+### 2. Ẩn dụ "Nhà máy dự đoán điểm phim" (5 thành viên = 5 phân xưởng)
+
+```mermaid
+flowchart LR
+  TV1["TV1: Kho & Nhập nguyên liệu<br/>(Data Engineering)"]
+  TV2["TV2: Sơ chế & Đóng gói<br/>(Data Prep & Features)"]
+  TV3["TV3: Phân tích & Dạy AI<br/>(EDA & Modeling)"]
+  TV4["TV4: Kiểm định & Giải thích<br/>(Eval, XAI & MLOps)"]
+  TV5["TV5: Cửa hàng & Quầy phục vụ<br/>(API, Web UI & Docker)"]
+
+  TV1 -->|"Raw DB / Parquet<br/>+ fetch_movie_ondemand()"| TV2
+  TV2 -->|"Feature Table as-of t0<br/>+ FeatureTransformer"| TV3
+  TV3 -->|"Trained Model Artifact<br/>+ Metrics"| TV4
+  TV4 -->|"Production Model (MLflow)<br/>+ SHAP + Conformal"| TV5
+  TV1 -.->|"On-demand raw data"| TV5
+  TV2 -.->|"Transform 1 phim mới"| TV5
+```
+
+1. **TV1 (Kho & Nhập nguyên liệu):** Đi lấy nguyên liệu thô hợp pháp từ IMDb TSV, Wikidata, Wikipedia API (bản lịch sử đúng ngày `t₀`), cất gọn vào kho (DuckDB/PostgreSQL + Parquet), đồng thời làm một "ống hút nhanh" để khi khách hỏi 1 phim mới thì đi lấy ngay trong vài giây.
+2. **TV2 (Sơ chế & Đóng gói):** Ghép thông tin từ các nguồn khác nhau về đúng 1 bộ phim (`tconst`), đổi tiền tệ về USD, tính lịch sử điểm của đạo diễn/diễn viên *trước ngày phim chiếu*, đảm bảo tuyệt đối không lọt thông tin tương lai.
+3. **TV3 (Phân tích & Dạy AI):** Khám phá toàn bộ bức tranh dữ liệu phim 2015–2025, chia dữ liệu chuẩn theo thời gian, rồi dạy các mô hình Machine Learning (Random Forest, LightGBM, CatBoost, XGBoost) học quy luật dự đoán điểm.
+4. **TV4 (Kiểm định & Giải thích):** Chấm điểm mô hình công tâm theo thời gian, gắn công cụ giải thích **SHAP** (*vì sao 6.8 điểm?*), gắn **Conformal Prediction** (*sai số ± bao nhiêu?*), quản lý phiên bản bằng MLflow, và theo dõi dự đoán phim mới ngoài đời thật.
+5. **TV5 (Cửa hàng & Quầy phục vụ):** Làm Backend API (`POST /predict`) và Giao diện Web (Streamlit) để người dùng gõ tên/mã phim mới vào là thấy ngay điểm dự đoán, khoảng tin cậy và lý do, đóng gói tất cả vào Docker.
+
+### 3. Từ điển thuật ngữ Data Science cho người mới (Zero-to-One)
+
+| Thuật ngữ | Giải thích đơn giản | Ví dụ trong dự án của nhóm |
+| :--- | :--- | :--- |
+| **Label (`y`)** | Đáp án mà mô hình cần học để đoán. | Điểm `averageRating` trên IMDb (từ 1.0 đến 10.0). |
+| **Feature (`X`)** | Các thông tin đầu vào dùng để đoán `y`. | Ngân sách (`budget`), thời lượng (`runtime`), thể loại (`genres`), điểm lịch sử của đạo diễn. |
+| **Data Leakage (Rò rỉ dữ liệu)** | Vô tình cho mô hình xem đáp án hoặc thông tin chỉ tồn tại *sau* thời điểm dự đoán. | Dùng `num_votes`, `worldwide_gross`, hay `awards` để đoán phim trước khi ra rạp. |
+| **Mốc `t₀` & `as-of t₀`** | Thời điểm dự đoán (ví dụ ngày ra rạp). `as-of t₀` nghĩa là chỉ lấy dữ liệu tồn tại **trước hoặc bằng `t₀`**. | Lấy trang Wikipedia bản lưu *trước ngày chiếu*; tính điểm trung bình của đạo diễn chỉ từ các phim *đã chiếu trước đó*. |
+| **Temporal Split** | Chia tập Học (Train) / Kiểm tra (Val/Test) **theo thời gian** thay vì bốc ngẫu nhiên. | Train: phim `<= 2023`; Val: `2024`; Test: `2025`; Live: `2026+`. |
+| **Entity Resolution** | Ghép bản ghi của cùng một đối tượng từ nhiều nguồn khác nhau. | Ghép dòng phim trên IMDb (`tt0499549`) với trang Wikidata qua thuộc tính `P345`. |
+| **Parquet & DuckDB** | Parquet là file lưu dữ liệu dạng cột cực nhanh và nhẹ; DuckDB là hệ CSDL phân tích chạy trực tiếp từ file, không cần cài server phức tạp. | Lưu dữ liệu thô ở `data/raw/*.parquet` và truy vấn bằng DuckDB / PostgreSQL. |
+| **Baseline** | Mô hình/quy tắc đơn giản nhất làm "mức sàn" để đo xem AI xịn hơn được bao nhiêu. | Đoán mọi phim bằng điểm trung bình của thể loại đó, hoặc Random Forest cơ bản. |
+| **MAE / RMSE** | Sai số trung bình (càng nhỏ càng tốt). `MAE = 0.6` nghĩa là dự đoán lệch trung bình `0.6` điểm IMDb. | Nếu phim thật 7.0 điểm, model MAE 0.6 thường đoán quanh 6.4 – 7.6. |
+| **SHAP** | Thuật toán chỉ ra từng feature đã cộng thêm hay trừ bớt bao nhiêu điểm vào kết quả cuối. | Base 6.2 + Đạo diễn giỏi (+0.5) + Budget thấp (-0.1) = 6.6. |
+| **Conformal Prediction** | Kỹ thuật bọc quanh mô hình để xuất ra **khoảng tin cậy** có bảo chứng xác suất (ví dụ 80% phim thật rơi vào khoảng này). | Trả về `[6.1, 7.5]` thay vì chỉ trả một con số `6.8`. |
+| **MLflow** | Sổ nhật ký + kho lưu trữ model: ghi lại lần chạy nào dùng tham số gì, sai số bao nhiêu, file model nằm đâu. | TV3 log các thử nghiệm lên MLflow; TV4 gắn nhãn `Production`; TV5 load từ đó. |
+| **REST API** | Cổng giao tiếp chuẩn qua HTTP (gửi JSON vào, nhận JSON ra) để Web UI gọi tới model Python. | `POST /predict` nhận `{"imdb_id": "tt..."}` trả về JSON điểm + giải thích. |
+| **TDD (Test-Driven Dev)** | Viết bài kiểm tra tự động (unit test) trước/song song khi viết code để đảm bảo code chạy đúng và không hỏng khi người khác sửa. | `uv run pytest tests/test_features.py` kiểm tra tự động không có Data Leakage. |
+
+---
+
+## Phần B — Cơ chế Pre-Wave-0: Tự làm ngay TRƯỚC buổi họp chốt Wave 0
+
+### 1. Nguyên tắc "Default Draft Contracts v0.1 + Config-driven"
+Nhiều bạn lo ngại: *"Chưa họp Wave 0 để chốt DuckDB hay PostgreSQL, T-7 hay ngày chiếu, có dùng TMDB API hay không... thì làm sao dám code?"*
+Giải pháp chuẩn công nghiệp đã được cài đặt sẵn trong [src/movierating/config.py](../../src/movierating/config.py) và [src/movierating/schemas.py](../../src/movierating/schemas.py):
+- Nhóm thống nhất dùng **cấu hình mặc định v0.1** dưới đây để làm ngay hôm nay.
+- Khi họp Wave 0, nếu chốt giữ nguyên $\rightarrow$ **0 phút sửa code**. Nếu đổi (ví dụ đổi `t₀` từ `0` sang `-7`, hoặc đổi `DATABASE_URL` từ DuckDB sang PostgreSQL) $\rightarrow$ **chỉ sửa 1 dòng config**, toàn bộ logic code Wave 1 vẫn dùng lại 100%.
+
+### 2. Bộ 5 Draft Contracts v0.1 (Đã code sẵn trong `config.py` & `schemas.py`)
+
+#### Contract 1 — Mốc thời gian `t₀` mặc định
+- `PREDICTION_OFFSET_DAYS = 0` (mặc định dự đoán tại đúng `release_date`).
+- Mọi hàm lấy dữ liệu lịch sử đều nhận tham số `as_of_date: date`.
+
+#### Contract 2 — Storage mặc định
+- Mặc định cục bộ: **DuckDB** (`data/movierating.duckdb`) + Raw **Parquet** (`data/raw/*.parquet`).
+- Truy cập qua `DATABASE_URL` trong `.env` / `config.py` để sẵn sàng chuyển sang PostgreSQL khi chạy Docker Compose.
+
+#### Contract 3 — Raw Data Contract (Ranh giới TV1 $\rightarrow$ TV2)
+6 bảng lõi được khai báo sẵn SQL trong [src/movierating/storage/db.py](../../src/movierating/storage/db.py):
+
+| Bảng | Cột bắt buộc (tối thiểu) | Ghi chú |
+| :--- | :--- | :--- |
+| `movies_raw` | `tconst` (str PK), `primary_title` (str), `original_title` (str), `start_year` (int), `runtime_minutes` (int\|null), `genres` (str) | Nguồn: IMDb `title.basics` |
+| `people_raw` | `nconst` (str PK), `primary_name` (str), `birth_year` (int\|null), `primary_profession` (str) | Nguồn: IMDb `name.basics` |
+| `credits_raw` | `tconst` (str), `nconst` (str), `ordering` (int), `category` (str: director/actor/actress/writer) | Nguồn: IMDb `title.principals` |
+| `rating_snapshots` | `tconst` (str), `snapshot_date` (date), `average_rating` (float), `num_votes` (int) | Nguồn: IMDb `title.ratings` |
+| `wiki_revisions` | `tconst` (str PK), `wikidata_id` (str\|null), `enwiki_title` (str\|null), `as_of_date` (date), `rev_id` (int\|null), `budget_raw` (str\|null), `budget_amount` (float\|null), `budget_currency` (str\|null), `countries` (str), `production_companies` (str), `plot_summary` (str\|null), `infobox_json` (str/json) | Nguồn: Wikidata `P345` + MediaWiki API |
+| `predictions` | `prediction_id` (str PK), `tconst` (str\|null), `query_title` (str), `model_version` (str), `predicted_at` (datetime), `as_of_date` (date), `y_hat` (float), `ci_lower` (float), `ci_upper` (float), `explanation_json` (str/json) | Dùng cho TV4 & TV5 |
+
+#### Contract 4 — Feature Table Contract (Ranh giới TV2 $\rightarrow$ TV3 & TV4)
+- **Định danh & Split:** `tconst` (unique), `release_year` (int), `split` (`train` | `val` | `test` | `prospective`), `target_rating` (`y`, float — lấy từ `rating_snapshots` mới nhất).
+- **Features hợp lệ (`as-of t₀`):** `runtime_minutes`, `release_month`, `budget_usd` (float\|null), `is_budget_missing` (bool), `genre_*` (multi-hot), `country_*` / `top_country`, `num_production_companies`, `director_prev_movies_count`, `director_prev_avg_rating`, `cast_top3_prev_avg_rating`, `cast_top3_prev_movies_sum`, `plot_char_len`, `plot_emb_0..N` (nếu bật text embedding).
+- **DANH SÁCH CỘT CẤM (`FORBIDDEN_LEAKAGE_COLUMNS` trong `config.py`):** `num_votes`, `numVotes`, `average_rating`, `averageRating`, `target_rating`, `worldwide_gross`, `domestic_gross`, `awards`, `num_user_reviews`, `num_critic_reviews`.
+
+#### Contract 5 — Prediction API Contract (Ranh giới TV1/2/4 $\leftrightarrow$ TV5)
+`POST /predict` (đã định nghĩa trong `PredictRequest` và `PredictResponse` ở `schemas.py`):
+- **Request JSON:**
+```json
+{
+  "imdb_id": "tt15398776",
+  "title": "Oppenheimer",
+  "release_year": 2023
+}
+```
+*(Bắt buộc có `imdb_id` HOẶC `title`.)*
+- **Response JSON (`200 OK`):**
+```json
+{
+  "imdb_id": "tt15398776",
+  "title": "Oppenheimer",
+  "as_of_date": "2023-07-21",
+  "predicted_rating": 8.12,
+  "confidence_interval": { "lower": 7.42, "upper": 8.82, "coverage": 0.80 },
+  "top_factors": [
+    { "feature": "director_prev_avg_rating", "value": 8.15, "shap_impact": 0.48 },
+    { "feature": "budget_usd", "value": 100000000, "shap_impact": 0.22 },
+    { "feature": "runtime_minutes", "value": 180, "shap_impact": 0.14 }
+  ],
+  "model_version": "lgbm-v1.0.0",
+  "data_source": "ondemand_wikidata_imdb",
+  "warnings": []
+}
+```
+
+### 3. Agenda Họp Wave 0 (Tối đa 30 phút để chốt chính thức)
+Trong buổi họp Wave 0, nhóm trưởng chỉ cần lướt bảng này và đánh dấu **Giữ Default** hay **Đổi**:
+
+| # | Quyết định | Mặc định v0.1 | Nếu họp quyết định ĐỔI thì sửa ở đâu? |
+| :--- | :--- | :--- | :--- |
+| 1 | Mốc dự đoán `t₀` | `PREDICTION_OFFSET_DAYS = 0` (ngày chiếu) | Sửa 1 dòng trong `src/movierating/config.py` (ví dụ `-7`). |
+| 2 | Database chính | DuckDB + Parquet (dev), Postgres (Docker) | Đổi biến `DATABASE_URL` trong `.env`. |
+| 3 | Có dùng TMDB API? | Chưa bắt buộc ở Wave 1 (chỉ IMDb + Wikidata/Wiki) | Thêm biến `TMDB_API_KEY` cho TV1 mở rộng connector. |
+| 4 | Ngưỡng lọc `numVotes` cho train/test | `MIN_NUM_VOTES = 100` | Sửa 1 hằng số trong `src/movierating/config.py` (TV2). |
+| 5 | Giao diện Web UI | Streamlit (MVP nhanh, thuần Python) | Nếu đổi frontend thì chỉ TV5 đổi thư mục `ui/`, API Contract giữ nguyên. |
+
+---
+
+## Phần C — Hướng dẫn Setup máy từ con số 0 (Chung cho cả 5 người)
+
+### Bước 1: Cài công cụ bắt buộc (trên Windows / macOS / Linux)
+1. **Git:** Tải từ `git-scm.com`.
+2. **Python 3.12+:** Tải từ `python.org` (Windows nhớ tick *Add Python to PATH*).
+3. **`uv` (trình quản lý gói Python cực nhanh thay cho `pip`):**
+   - Windows PowerShell: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+   - macOS/Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+4. **VS Code:** Cài extension *Python* và *Ruff*.
+
+### Bước 2: Clone repo & Tạo nhánh làm việc riêng
+> **Quy tắc vàng:** Không bao giờ code trực tiếp lên nhánh `main`. Mỗi thành viên làm trên nhánh riêng theo tên `feat/tv<số>-<tên-ngắn>`.
+
+```bash
+git clone <url-repo-nhom>
+cd movie-rating-system
+cp .env.example .env
+git checkout -b feat/tv1-data-engineering   # Đổi tv1 thành tv2, tv3, tv4, tv5 tương ứng
+```
+
+### Bước 3: Kiểm tra cấu trúc repo & chạy thử ngay Day 0
+Khung dự án đã được khởi tạo sẵn toàn bộ module và test stubs tại `src/movierating/`, `ui/` và `tests/`:
+
+```bash
+uv sync                            # Cài toàn bộ dependencies từ pyproject.toml
+uv run ruff check .                # Kiểm tra lỗi format/syntax code
+uv run pytest -v                   # Chạy test (test_contracts & test_api xanh ngay từ Day 0!)
+```
+
+Khi bắt đầu thực hiện phần của mình theo chu trình **TDD (Red $\rightarrow$ Green $\rightarrow$ Refactor)**:
+1. Mở file `tests/test_<phan_cua_ban>.py`, gỡ bỏ dòng `@pytest.mark.skip(...)` ở test đầu tiên.
+2. Chạy `uv run pytest tests/test_<phan_cua_ban>.py -v` $\rightarrow$ thấy báo **FAILED (`NotImplementedError`)** *(Red)*.
+3. Mở file tương ứng trong `src/movierating/...`, xóa `raise NotImplementedError(...)` và viết code thực thi cho tới khi test **PASSED** *(Green)*.
+
+---
+
+## Phần D — Bảng Ma trận Vai trò, Trách nhiệm & Handoff
+
+| Thành viên | Playbook chi tiết | File Code chính (`src/movierating/...`) | File Test TDD (`tests/...`) | Bàn giao cho ai? |
+| :--- | :--- | :--- | :--- | :--- |
+| **TV1** | [TV1_data_engineering.md](./TV1_data_engineering.md) | `ingestion/`, `storage/`, `config.py` | [tests/test_ingestion.py](../../tests/test_ingestion.py) | DB + `sample_1000.parquet` $\rightarrow$ TV2; `fetch_movie_ondemand()` $\rightarrow$ TV5 |
+| **TV2** | [TV2_data_prep_features.md](./TV2_data_prep_features.md) | `preparation/` (`matching.py`, `cleaners.py`, `history_features.py`, `cohort.py`, `text_features.py`, `transformer.py`) | [tests/test_features.py](../../tests/test_features.py) | `feature_table.parquet` $\rightarrow$ TV3, TV4; `FeatureTransformer` $\rightarrow$ TV5 |
+| **TV3** | [TV3_eda_modeling.md](./TV3_eda_modeling.md) | `modeling/` (`eda.py`, `baselines.py`, `train.py`, `ablation.py`, `tune.py`) | [tests/test_modeling.py](../../tests/test_modeling.py) | Model artifact + experiment runs $\rightarrow$ TV4 |
+| **TV4** | [TV4_eval_xai_mlops.md](./TV4_eval_xai_mlops.md) | `evaluation/` (`registry.py`, `metrics.py`, `conformal.py`, `xai.py`, `error_analysis.py`, `prospective.py`, `drift.py`) | [tests/test_evaluation_xai.py](../../tests/test_evaluation_xai.py) | Model `Production` (MLflow) + `explain_single()` $\rightarrow$ TV5 |
+| **TV5** | [TV5_api_ui_integration.md](./TV5_api_ui_integration.md) | `serving/api.py`, `serving/service.py`, `ui/app.py`, `Dockerfile` | [tests/test_api.py](../../tests/test_api.py) | Hệ thống chạy End-to-End $\rightarrow$ Hội đồng & Nhóm |

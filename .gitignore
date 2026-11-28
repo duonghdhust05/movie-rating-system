@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+build/
+dist/
+
+# Environments & caches
+.venv/
+venv/
+.env
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local databases & experiment tracking
+*.duckdb
+*.duckdb.wal
+mlflow.db
+mlruns/
+mlartifacts/
+
+# Large data & trained model artifacts
+data/raw/*
+data/processed/*
+models/*
+!data/raw/.gitkeep
+!data/sample/.gitkeep
+!data/processed/.gitkeep
+!models/.gitkeep
+!docs/reports/.gitkeep
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

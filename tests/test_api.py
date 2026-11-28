@@ -1,0 +1,35 @@
+"""TDD suite cho TV5 - FastAPI Serving (chay xanh ngay voi USE_MOCK=true)."""
+
+from fastapi.testclient import TestClient
+
+from movierating.serving.api import app
+
+client = TestClient(app)
+
+
+def test_health_endpoint():
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+
+
+def test_predict_rejects_empty_payload():
+    resp = client.post("/predict", json={})
+    assert resp.status_code == 422
+
+
+def test_predict_valid_request_matches_contract():
+    resp = client.post("/predict", json={"imdb_id": "tt15398776", "title": "Oppenheimer"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert 1.0 <= data["predicted_rating"] <= 10.0
+    ci = data["confidence_interval"]
+    assert ci["lower"] <= data["predicted_rating"] <= ci["upper"]
+    assert isinstance(data["top_factors"], list) and len(data["top_factors"]) > 0
+    assert "model_version" in data
+
+
+def test_predictions_history_endpoint():
+    resp = client.get("/predictions/history")
+    assert resp.status_code == 200
+    assert isinstance(resp.json(), list)
