@@ -72,11 +72,11 @@ Mỗi thành viên bắt buộc đọc **Master Guide** trước, sau đó làm 
 | Thành viên | Playbook chi tiết | Nội dung chính |
 | :--- | :--- | :--- |
 | **Chung cả 5 TV** | [00_MASTER_GUIDE_AND_PRE_WAVE0.md](docs/playbooks/00_MASTER_GUIDE_AND_PRE_WAVE0.md) | Kiến trúc tổng thể, từ điển thuật ngữ, Draft Contracts v0.1 & Setup máy |
-| **TV1 — Data Engineering** | [TV1_data_engineering.md](docs/playbooks/TV1_data_engineering.md) | IMDb TSV, DB schema, Wikidata `P345`, Wikipedia Revisions `as-of t₀`, On-demand |
-| **TV2 — Data Prep & Features** | [TV2_data_prep_features.md](docs/playbooks/TV2_data_prep_features.md) | Entity Matching 2 tầng, Cleaners, Cast/Crew History `as-of t₀`, Anti-Leakage |
-| **TV3 — EDA & Modeling** | [TV3_eda_modeling.md](docs/playbooks/TV3_eda_modeling.md) | EDA 2015–2025, Temporal Split, Baselines, LightGBM/CatBoost, Optuna |
-| **TV4 — Eval, XAI & MLOps** | [TV4_eval_xai_mlops.md](docs/playbooks/TV4_eval_xai_mlops.md) | MLflow Registry, SHAP, Conformal Prediction, Prospective Live Eval |
-| **TV5 — API, UI & Integration** | [TV5_api_ui_integration.md](docs/playbooks/TV5_api_ui_integration.md) | FastAPI (Mock + Real), Streamlit UI, Docker Compose, GitHub Actions CI |
+| **TV1 (Tran Tien Dung) — Data Engineering** | [TV1_data_engineering.md](docs/playbooks/TV1_data_engineering.md) | IMDb TSV, DB schema, Wikidata `P345`, Wikipedia Revisions `as-of t₀`, On-demand |
+| **TV2 (Ha Duc Duong) — Data Prep & Features** | [TV2_data_prep_features.md](docs/playbooks/TV2_data_prep_features.md) | Entity Matching 2 tầng, Cleaners, Cast/Crew History `as-of t₀`, Anti-Leakage |
+| **TV3 (Lang Hong Nguyet Anh) — EDA & Modeling** | [TV3_eda_modeling.md](docs/playbooks/TV3_eda_modeling.md) | EDA 2015–2025, Temporal Split, Baselines, LightGBM/CatBoost, Optuna |
+| **TV4 (Tran Sy Nguyen) — Eval, XAI & MLOps** | [TV4_eval_xai_mlops.md](docs/playbooks/TV4_eval_xai_mlops.md) | MLflow Registry, SHAP, Conformal Prediction, Prospective Live Eval |
+| **TV5 (Vu Nhat Minh Duong) — API, UI & Integration** | [TV5_api_ui_integration.md](docs/playbooks/TV5_api_ui_integration.md) | FastAPI (Mock + Real), Streamlit UI, Docker Compose, GitHub Actions CI |
 
 ---
 
