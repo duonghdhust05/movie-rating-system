@@ -1,0 +1,15 @@
+{
+  "total_tconst": 54456,
+  "already_crawled_skipped": 1005,
+  "newly_processed": 5000,
+  "stored_wiki_revisions": 6007,
+  "found_on_wikidata": 5941,
+  "wikidata_rate": 0.989,
+  "has_enwiki_title": 5791,
+  "enwiki_rate": 0.964,
+  "has_pre_release_revision": 5402,
+  "pre_release_revision_rate": 0.8993,
+  "has_budget": 2391,
+  "budget_rate": 0.398,
+  "http_errors": 0
+}
