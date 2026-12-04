@@ -1,26 +1,28 @@
 ---
 name: preflight-audit
 description: >
-  Run deterministic mechanical pre-flight checks (diff hygiene, ruff, mypy,
-  pytest-randomly, audit_leakage.py, verify_upstream_contracts.py) plus an
-  invariant-focused diff audit before Gate 3 review on T1/T2 tasks.
+  Run deterministic mechanical pre-flight checks (diff hygiene, ruff check,
+  ruff format, pytest, and contract/anti-leakage suites) plus an invariant-focused
+  diff audit before Gate 3 review on T1/T2 tasks in movie-rating-system.
 ---
 
 # Skill: Mechanical Pre-Flight & Diff Audit (Stage 4 — Gate 3)
 
 ## 1. Run Deterministic Checks First (No Self-Grading)
 
-- **Single agent / orchestrator:**
+- **Repo-wide lint & format (matches `.github/workflows/ci.yml`):**
   ```bash
-  bash scripts/agent-preflight.sh
+  uv run ruff check .
+  uv run ruff format --check .
   ```
-- **Parallel sub-agent (shared worktree):**
+- **Scoped lint & format (when working in parallel on owned files):**
   ```bash
-  bash scripts/agent-preflight.sh --scoped <owned-files...>
+  uv run ruff check <owned-files...>
+  uv run ruff format --check <owned-files...>
   ```
-- **Verbose Living Spec Output (touched test files):**
+- **Verbose Living Spec & Contract Tests:**
   ```bash
-  pytest -v <touched-test-files...>
+  uv run pytest -v tests/test_contracts.py <touched-test-files...>
   ```
   If any check fails, fix it before submitting. Never report PASS without observed output.
 
@@ -28,15 +30,15 @@ description: >
 
 1. **Scope Creep:** Compare `git diff --stat` against Gate 1 impacted files. Revert unapproved edits.
 2. **Test Immutability Audit (T2):** Verify no approved `tests/test_*.py` assertions were weakened after Gate 2.
-3. **Anti-Illusion Test Check:** Confirm zero mocks of internal formulas/contracts, zero bare `assert True`, and hardcoded hand-computed expected values.
-4. **Fail-Closed Data:** Audit `fillna(...)`, `except`, and fallback paths — zero silent error swallowing or fake zero probabilities/amounts.
-5. **Leakage, Contracts & Clean-Room:** Confirm `audit_leakage.py` and `verify_upstream_contracts.py` pass with 0 violations, `notebooks/` outputs are stripped, and `docs/upstream-contracts/` was not edited.
+3. **Anti-Illusion Test Check:** Confirm zero mocks of internal schemas/formulas/contracts, zero bare `assert True`, and hardcoded hand-computed expected values.
+4. **Fail-Closed Data:** Audit `fillna(...)`, `except`, and fallback paths — zero silent error swallowing or fake zero budgets/runtimes/ratings.
+5. **Anti-Leakage & Contracts:** Confirm zero `FORBIDDEN_LEAKAGE_COLUMNS` in `X`, strict `as-of t₀` boundaries, `FeatureTransformer` batch-vs-single parity, and `tests/test_contracts.py` passing.
 
 ## 3. Handoff Package for Dev (Gate 3)
 
 Present concisely:
 
-- **Preflight Summary:** exit status, test counts (including `--randomly-seed` printed by `pytest-randomly`), and `git diff --stat`.
+- **Preflight Summary:** exit status of `ruff check`, `ruff format --check`, `pytest -v` counts, and `git diff --stat`.
 - **AC Traceability Block:** compact `pytest -v` output showing `[AC-XX][Probe]` tests passing GREEN.
 - **Deviations / Test Diff Disclosure:** any plan deviation or post-Gate-2 test edit (1-line justification each).
 - **Gate 4 Evidence Checklist (T2 only):** relevant items from `.agents/skills/adversarial-tdd/packs/pack-ml-eval.md`.

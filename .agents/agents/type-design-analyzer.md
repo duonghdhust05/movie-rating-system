@@ -30,7 +30,7 @@ You evaluate whether types make illegal states harder or impossible to represent
 
 ### 2. Invariant Expression
 
-- do the types encode business/ML rules (e.g., frozen dataclasses, `ProbabilityDistribution`, `DecisionOutput`)
+- do the types encode business/ML rules (e.g., Pydantic v2 models `WikiMovieRecord`, `PredictRequest`, `PredictResponse`, `ConfidenceInterval`)
 - are impossible states prevented at the type level
 
 ### 3. Invariant Usefulness
@@ -40,7 +40,7 @@ You evaluate whether types make illegal states harder or impossible to represent
 
 ### 4. Enforcement
 
-- are invariants enforced by `mypy` and runtime checks (`__post_init__`)
+- are invariants enforced by type annotations and runtime checks (Pydantic `@field_validator` / `@model_validator` / `__post_init__`)
 - are there easy escape hatches (`Any`, bare `# type: ignore`)
 
 ## Output Format

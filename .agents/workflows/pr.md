@@ -15,8 +15,8 @@ git status --short
 git log origin/<base>..HEAD --oneline
 ```
 
-- Must NOT be on `main` (direct push to `main` is blocked by `.pre-commit-config.yaml`).
-- Must pass `bash scripts/agent-preflight.sh` before pushing.
+- Must NOT be on `main` (create a feature branch such as `feat/tv2-data-prep-features`).
+- Must pass `uv run ruff check .`, `uv run ruff format --check .`, and `uv run pytest -v` before pushing.
 
 ## Phase 2 — DISCOVER
 

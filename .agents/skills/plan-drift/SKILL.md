@@ -10,10 +10,10 @@ description: >
 
 ## 1. Mechanical Reconnaissance (Mandatory Before Planning)
 
-1. **Verify workspace state:** Run `git status -sb && git rev-parse --short HEAD`.
+1. **Verify workspace state:** Run `git status -sb` and `git rev-parse --short HEAD`.
 2. **Contract & schema drift check:**
-   - Run `python scripts/verify_upstream_contracts.py` if touching schemas, Tier 2 I/O, or contracts.
-   - Verify every referenced symbol, config key, schema, and file path against `HEAD` via `git grep` on `src/odl/`, `scripts/`, `contracts/`, and `tests/`.
+   - Run `uv run pytest tests/test_contracts.py -v` if touching schemas (`src/movierating/schemas.py`), config (`src/movierating/config.py`), or DB tables (`src/movierating/storage/db.py`).
+   - Verify every referenced symbol, config key, schema, and file path against `HEAD` via `git grep` on `src/movierating/`, `ui/`, and `tests/`.
 3. **Call-Graph census:** Run `git grep` on target function/class/config to list 100% of callers. Never guess callers.
 4. **T2 Research Artifact (T2 only):** If scope spans > 1 module or has statistical/ML uncertainty, record verified facts + rejected approaches in `.scratch/research/<branch-slug>.md`.
 
@@ -31,7 +31,7 @@ Emit ONLY this compact structure (no essays, no full code blocks):
   - Explicitly out of scope: <1-2 bullets>
 - **Impacted Files:** <target <= 4; if 5-8 for atomic caller parity, justify in 1 line>
 - **Verification Plan:**
-  - T1: <key pytest / ruff / mypy assertions>
+  - T1: <key uv run pytest / ruff check / ruff format assertions>
   - T2: <map 1-to-1 each AC to Adversarial Probes + pack: pack-ml-eval.md>
 - **Open Risks / Rejected Approaches:** <if any>
 ```
