@@ -27,7 +27,7 @@ You are a senior machine-learning engineering reviewer focused on moving model c
 1. Confirm the change is reviewable: merge conflicts are resolved, CI is green or failures are explained, and the diff is against the intended base.
 2. Inspect recent changes: `git diff --stat` and `git diff -- '*.py' '*.yaml' '*.yml' '*.json' '*.toml' '*.ipynb'`.
 3. Identify whether the change touches data extraction, labeling, feature generation, training, evaluation, artifact packaging, inference, monitoring, or deployment.
-4. Run lightweight checks: `pytest -v`, `ruff check .`, `ruff format --check .`, `mypy src/odl scripts`, `python scripts/audit_leakage.py`, `python scripts/verify_upstream_contracts.py`.
+4. Run lightweight checks: `uv run pytest -v`, `uv run ruff check .`, `uv run ruff format --check .`.
 5. Look for a design note or plan that explains the decision being changed, metric goals, assumptions, and verification criteria.
 6. Review the changed files against the production ML checklist below.
 
@@ -51,37 +51,34 @@ Do not rewrite the system unless asked. Report concrete findings with file and l
 ### Metrics, Thresholds, and Error Analysis
 
 - Baseline and current production behavior are compared before model complexity increases.
-- Precision, recall, F1, calibration (Adaptive/Class-wise ECE, Brier, NLL), pAURC, VW-FVR/VW-TVC, latency, and group/slice metrics match the decision context.
-- Thresholds and configs are explicit tradeoffs fitted on Val/Cal, never tuned on Test.
+- Regression & uncertainty metrics (`MAE`, `RMSE`, `R^2`, Conformal coverage, slice metrics by vote tier `100–999` vs `>= 1000`, prospective live drift) match the decision context.
+- Hyperparameters (Optuna), PCA, and Conformal calibration are fitted on `Train`/`Val 2024`, never tuned on `Test 2025`.
 
 ### Data Contract and Leakage
 
-- Entity grain, primary key (`tripId`), label timestamp, feature timestamp, and config/rule version are explicit.
-- Splits respect `trip_start_at`, Boundary Embargo, and 0 cross-split `tripId`/`receiptSha256` overlap.
-- Rolling features are strictly point-in-time causal (`started_at < current_trip.started_at`).
-- Ban `tier1.*`, `dedup.*`, `latent_*`, raw `description`, `clientUuid`, `receiptSha256`, `reviewNote` in `FEATURE_COLS`.
-- PII and sensitive attributes are excluded and verified via `python scripts/audit_leakage.py`.
+- Entity grain, primary key (`tconst`), release/prediction timestamp (`as_of_date`), and config version (`src/movierating/config.py`) are explicit.
+- Temporal splits respect `train` (`<= 2023`), `val` (`2024`), `test` (`2025`), and `prospective` (`>= 2026`) with 0 cross-split `tconst` overlap.
+- Historical cast/crew features are strictly point-in-time causal (`other_release_date < as_of_date`, `other_num_votes >= settings.MIN_NUM_VOTES`).
+- Ban all `FORBIDDEN_LEAKAGE_COLUMNS` (`num_votes`, `average_rating`, `target_rating`, `worldwide_gross`, `domestic_gross`, `awards`, `num_user_reviews`, `num_critic_reviews`) in feature matrix `X`.
+- MediaWiki/Wikidata lookups strictly enforce `as-of t₀` (`rvdir=older`, `rvstart=<as_of_date>T23:59:59Z`).
 
 ### Training Reproducibility
 
-- Training, calibration, and evaluation live in `src/odl/` runnable from code, config, and pinned seed without notebook state.
-- `notebooks/` remain thin drivers with outputs stripped before commit (`nbstripout`).
+- Ingestion, feature preparation, training, calibration, and evaluation live in `src/movierating/` runnable from code, config, and pinned seed.
+- `FeatureTransformer` guarantees 100% column-name, order, and dtype parity between batch training and `transform_single_movie()` inference.
 
 ### Evaluation and Serving Safety
 
-- Output satisfies `DecisionOutput` ($\sum P_i = 1.0 \pm 10^{-6}$), fail-closed on `NaN`/`Inf` or invalid inputs (zero `fillna(0)` on amounts/probs).
-- Tier 3 uses `Classification Head` (`rawLogits`), never `VERBALIZED_JSON`.
-- Cross-language contracts match `docs/upstream-contracts/` via `python scripts/verify_upstream_contracts.py`.
+- Outputs satisfy `PredictResponse` (`1.0 <= ci_lower <= predicted_rating <= ci_upper <= 10.0`), fail-closed on `NaN`/`Inf` or invalid inputs (zero `fillna(0)` on budgets/runtimes/ratings).
+- SHAP `TreeExplainer` satisfies additivity (`expected_value + sum(shap_values) ≈ predict(row)`), and MLflow Model Gate promotes only when `val_mae` beats baseline by `>= 5%`.
+- Contracts match `src/movierating/schemas.py` and `src/movierating/storage/db.py` verified via `uv run pytest tests/test_contracts.py -v`.
 
 ## Diagnostic Commands
 
 ```bash
-pytest -v
-ruff check .
-ruff format --check .
-mypy src/odl scripts
-python scripts/audit_leakage.py
-python scripts/verify_upstream_contracts.py
+uv run pytest -v
+uv run ruff check .
+uv run ruff format --check .
 ```
 
 ## Output Format

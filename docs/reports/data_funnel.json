@@ -1,0 +1,18 @@
+{
+  "total_imdb_movies": 236029,
+  "total_wiki_records": 6007,
+  "exact_id_matches": 6005,
+  "fuzzy_matches": 0,
+  "total_matched": 6005,
+  "unmatched_imdb": 230024,
+  "match_rate": 0.0254,
+  "ambiguous_fuzzy_skipped": 0,
+  "wiki_with_id_unmatched": 2,
+  "cohort_after_filter": 54456,
+  "splits": {
+    "train": 42654,
+    "val": 5056,
+    "test": 4278,
+    "prospective": 2468
+  }
+}
