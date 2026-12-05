@@ -43,7 +43,7 @@ Các file khung trong `src/movierating/modeling/` đã tạo sẵn. Bạn có th
 
 1. **Hoàn thiện `split_by_year()` và `train_lgbm_baseline()` trong [src/movierating/modeling/train.py](../../src/movierating/modeling/train.py):** Viết sẵn khung nhận DataFrame có `release_year` và `target_rating`.
 2. **Cài đặt 2 baseline trong [src/movierating/modeling/baselines.py](../../src/movierating/modeling/baselines.py):** `GenreMeanBaseline` và `train_random_forest_baseline()`.
-3. **Mở [tests/test_modeling.py](../../tests/test_modeling.py)**, gỡ `@pytest.mark.skip(...)` và chạy `uv run pytest tests/test_modeling.py -v` trên dữ liệu giả lập (120 dòng) theo TDD.
+3. **Mở [tests/ml_invariants/test_behavioral_smoke.py](../../tests/ml_invariants/test_behavioral_smoke.py)**, gỡ `@pytest.mark.xfail(...)` sau khi cài đặt và chạy `uv run pytest tests/ml_invariants/test_behavioral_smoke.py -v` theo chuẩn 3-Tier Pipeline Gate.
 4. **Chuẩn bị hàm vẽ biểu đồ trong [src/movierating/modeling/eda.py](../../src/movierating/modeling/eda.py)** xuất tự động các ảnh PNG vào `docs/reports/`.
 
 ---
@@ -101,9 +101,17 @@ Các file khung trong `src/movierating/modeling/` đã tạo sẵn. Bạn có th
 
 ---
 
-## 5. TDD Plan (Test-Driven Development)
+> **Cập nhật bàn giao mới nhất từ TV1 & TV2 (2026-12-05 — ADR-0001):**
+> - Dữ liệu thật `feature_table.parquet` gồm **`54.456` phim** (`42.654` train / `5.056` val 2024 / `4.278` test 2025 / `2.468` prospective).
+> - **Mốc Baseline LGBM thực tế trên `Val 2024` (66 features lõi):** `MAE = 0.7925`, `RMSE = 1.0620`, `R² = 0.4335` (slice có budget `0.660` vs thiếu budget `0.797`).
+> - **Cảnh báo cột `release_month` cũ:** Trong `feature_table.parquet` bản lõi, cột `release_month` chỉ có giá trị `12.0` (`6.005` phim đã crawl) hoặc `NaN` (proxy thiên lệch chọn mẫu). Khi chạy Ablation, hãy ưu tiên dùng cột `wd_release_month` thật (`P577 MIN`) từ `WikidataExtendedFeatureBlock`.
+> - **Báo cáo Ablation tham khảo sẵn:** [ablation_imdb_akas_val2024.json](../reports/ablation_imdb_akas_val2024.json) và [ablation_wikidata_extended_val2024.json](../reports/ablation_wikidata_extended_val2024.json) (Wikidata sạch + AKAs sạch giúp giảm `-1.55%` MAE trên Matched-Coverage và `-8.2%` ở slice có budget; mặc định giữ `include_count_features=False` và `include_distributor_features=False` để chống proxy leakage).
 
-Mở [tests/test_modeling.py](../../tests/test_modeling.py), gỡ `@pytest.mark.skip(...)` và chạy `uv run pytest tests/test_modeling.py -v`:
+---
+
+## 5. TDD Plan (3-Tier Pipeline Gate)
+
+Các test modeling hiện nằm trong [tests/ml_invariants/test_behavioral_smoke.py](../../tests/ml_invariants/test_behavioral_smoke.py) (đang đánh dấu `@pytest.mark.xfail(strict=True, raises=NotImplementedError)` cho các hàm chưa cài). Khi hoàn thiện `split_by_year`, `GenreMeanBaseline`, `train_lgbm_baseline`, hãy gỡ `xfail`, bổ sung unit test mới trong `tests/unit/` và chạy `uv run pytest tests/ -v`:
 
 | ID | Tên Test | Đầu vào giả lập | Kết quả kỳ vọng |
 | :--- | :--- | :--- | :--- |

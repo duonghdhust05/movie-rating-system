@@ -42,7 +42,7 @@ Các file khung trong `src/movierating/evaluation/` đã tạo sẵn. Bạn có 
 1. **Chạy thử MLflow Tracking local (`uv run mlflow ui --backend-store-uri sqlite:///mlflow.db`)** và hoàn thiện [src/movierating/evaluation/registry.py](../../src/movierating/evaluation/registry.py) để TV3 dùng ngay từ Wave 1.
 2. **Hoàn thiện [src/movierating/evaluation/metrics.py](../../src/movierating/evaluation/metrics.py):** Cài đặt `compute_regression_metrics(y_true, y_pred)` (`mae`, `rmse`, `r2`, `within_0_5_pct`, `within_1_0_pct`) và `should_promote_model()`.
 3. **Hoàn thiện [src/movierating/evaluation/xai.py](../../src/movierating/evaluation/xai.py) và [conformal.py](../../src/movierating/evaluation/conformal.py):** Chạy thử `TreeExplainer` và `MapieRegressor` trên một `LGBMRegressor` giả lập 60 dòng.
-4. **Mở [tests/test_evaluation_xai.py](../../tests/test_evaluation_xai.py)**, gỡ `@pytest.mark.skip(...)` và chạy `uv run pytest tests/test_evaluation_xai.py -v` theo TDD.
+4. **Mở [tests/unit/test_metrics_and_gate.py](../../tests/unit/test_metrics_and_gate.py)** và [tests/ml_invariants/test_behavioral_smoke.py](../../tests/ml_invariants/test_behavioral_smoke.py), gỡ `@pytest.mark.xfail(...)` sau khi cài đặt và chạy `uv run pytest tests/unit/test_metrics_and_gate.py -v`.
 
 ---
 
@@ -87,9 +87,15 @@ Các file khung trong `src/movierating/evaluation/` đã tạo sẵn. Bạn có 
 
 ---
 
-## 5. TDD Plan (Test-Driven Development)
+> **Cập nhật bàn giao mới nhất (2026-12-05 — ADR-0001 & 4-Axis Scorecard):**
+> - Đã có sẵn script chuẩn hóa kiểm định 4 trục [scripts/eval_refactor_scorecard.py](../../scripts/eval_refactor_scorecard.py) và báo cáo [refactor_after_scorecard.json](../reports/refactor_after_scorecard.json) (đo Behavioral Parity, Val 2024 Metrics, Extensibility & Performance).
+> - Khi nghiệm thu bất kỳ nguồn feature mới nào (ADR-0001), TV4 cần bổ sung bước **Proxy Leakage Audit** (đo tương quan `corr_with_log_votes` trên tập Train, xem mẫu trong [ablation_wikidata_extended_val2024.json](../reports/ablation_wikidata_extended_val2024.json)) và đánh giá slice `missing_wd_ext` / `has_budget` / `votes_100_999` vs `>= 1000` / `debut_director` (hiện `missing_wd_ext_mae = 0.988`, `debut_director_mae = 0.899` là nhóm sai số lớn nhất cần theo dõi trong Error Analysis).
 
-Mở [tests/test_evaluation_xai.py](../../tests/test_evaluation_xai.py), gỡ `@pytest.mark.skip(...)` và chạy `uv run pytest tests/test_evaluation_xai.py -v`:
+---
+
+## 5. TDD Plan (3-Tier Pipeline Gate)
+
+Các test của TV4 nằm tại [tests/unit/test_metrics_and_gate.py](../../tests/unit/test_metrics_and_gate.py) và [tests/ml_invariants/test_behavioral_smoke.py](../../tests/ml_invariants/test_behavioral_smoke.py) (các hàm chưa triển khai dùng `@pytest.mark.xfail(strict=True, raises=NotImplementedError)`). Gỡ `xfail` sau khi cài đặt và chạy `uv run pytest tests/unit/test_metrics_and_gate.py tests/ml_invariants/test_behavioral_smoke.py -v`:
 
 | ID | Tên Test | Đầu vào giả lập | Kết quả kỳ vọng |
 | :--- | :--- | :--- | :--- |

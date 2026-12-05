@@ -58,7 +58,7 @@ flowchart LR
 | **Conformal Prediction** | Kỹ thuật bọc quanh mô hình để xuất ra **khoảng tin cậy** có bảo chứng xác suất (ví dụ 80% phim thật rơi vào khoảng này). | Trả về `[6.1, 7.5]` thay vì chỉ trả một con số `6.8`. |
 | **MLflow** | Sổ nhật ký + kho lưu trữ model: ghi lại lần chạy nào dùng tham số gì, sai số bao nhiêu, file model nằm đâu. | TV3 log các thử nghiệm lên MLflow; TV4 gắn nhãn `Production`; TV5 load từ đó. |
 | **REST API** | Cổng giao tiếp chuẩn qua HTTP (gửi JSON vào, nhận JSON ra) để Web UI gọi tới model Python. | `POST /predict` nhận `{"imdb_id": "tt..."}` trả về JSON điểm + giải thích. |
-| **TDD (Test-Driven Dev)** | Viết bài kiểm tra tự động (unit test) trước/song song khi viết code để đảm bảo code chạy đúng và không hỏng khi người khác sửa. | `uv run pytest tests/test_features.py` kiểm tra tự động không có Data Leakage. |
+| **TDD (Test-Driven Dev)** | Viết bài kiểm tra tự động (unit test) trước/song song khi viết code để đảm bảo code chạy đúng và không hỏng khi người khác sửa. | `uv run pytest tests/ml_invariants/test_anti_leakage.py` kiểm tra tự động không có Data Leakage. |
 
 ---
 
@@ -80,8 +80,8 @@ Giải pháp chuẩn công nghiệp đã được cài đặt sẵn trong [src/m
 - Mặc định cục bộ: **DuckDB** (`data/movierating.duckdb`) + Raw **Parquet** (`data/raw/*.parquet`).
 - Truy cập qua `DATABASE_URL` trong `.env` / `config.py` để sẵn sàng chuyển sang PostgreSQL khi chạy Docker Compose.
 
-#### Contract 3 — Raw Data Contract (Ranh giới TV1 $\rightarrow$ TV2)
-6 bảng lõi được khai báo sẵn SQL trong [src/movierating/storage/db.py](../../src/movierating/storage/db.py):
+#### Contract 3 — Raw & Bronze Data Contract (Ranh giới TV1 $\rightarrow$ TV2)
+7 bảng lõi được khai báo sẵn SQL trong [src/movierating/storage/db.py](../../src/movierating/storage/db.py) (cập nhật theo [ADR-0001](../adr/0001-multi-source-ingestion-and-resolution.md)):
 
 | Bảng | Cột bắt buộc (tối thiểu) | Ghi chú |
 | :--- | :--- | :--- |
@@ -89,12 +89,16 @@ Giải pháp chuẩn công nghiệp đã được cài đặt sẵn trong [src/m
 | `people_raw` | `nconst` (str PK), `primary_name` (str), `birth_year` (int\|null), `primary_profession` (str) | Nguồn: IMDb `name.basics` |
 | `credits_raw` | `tconst` (str), `nconst` (str), `ordering` (int), `category` (str: director/actor/actress/writer) | Nguồn: IMDb `title.principals` |
 | `rating_snapshots` | `tconst` (str), `snapshot_date` (date), `average_rating` (float), `num_votes` (int) | Nguồn: IMDb `title.ratings` |
-| `wiki_revisions` | `tconst` (str PK), `wikidata_id` (str\|null), `enwiki_title` (str\|null), `as_of_date` (date), `rev_id` (int\|null), `budget_raw` (str\|null), `budget_amount` (float\|null), `budget_currency` (str\|null), `countries` (str), `production_companies` (str), `plot_summary` (str\|null), `infobox_json` (str/json) | Nguồn: Wikidata `P345` + MediaWiki API |
+| `wiki_revisions` | `tconst` (str PK), `wikidata_id` (str\|null), `enwiki_title` (str\|null), `as_of_date` (date), `rev_id` (int\|null), `budget_raw` (str\|null), `budget_amount` (float\|null), `budget_currency` (str\|null), `countries` (str), `production_companies` (str), `plot_summary` (str\|null), `infobox_json` (str/json), `field_provenance` (json) | Bảng Silver tổng hợp `as-of t₀` từ Wikidata + MediaWiki |
+| `source_enrichment_raw` | `source_name` (str), `source_record_id` (str), `tconst_hint` (str\|null), `title` (str\|null), `release_year` (int\|null), `as_of_date` (date), `supports_as_of` (bool), `payload_json` (str/json), `fetched_at` (timestamp) — PK `(source_name, source_record_id, as_of_date)` | **Bảng Bronze đa nguồn (ADR-0001):** lưu nguồn mới (`imdb_akas`, `wikidata_extended`, `tmdb`, ...) với checkpoint riêng từng nguồn & cờ chống leakage `supports_as_of` |
 | `predictions` | `prediction_id` (str PK), `tconst` (str\|null), `query_title` (str), `model_version` (str), `predicted_at` (datetime), `as_of_date` (date), `y_hat` (float), `ci_lower` (float), `ci_upper` (float), `explanation_json` (str/json) | Dùng cho TV4 & TV5 |
 
 #### Contract 4 — Feature Table Contract (Ranh giới TV2 $\rightarrow$ TV3 & TV4)
-- **Định danh & Split:** `tconst` (unique), `release_year` (int), `split` (`train` | `val` | `test` | `prospective`), `target_rating` (`y`, float — lấy từ `rating_snapshots` mới nhất).
-- **Features hợp lệ (`as-of t₀`):** `runtime_minutes`, `release_month`, `budget_usd` (float\|null), `is_budget_missing` (bool), `genre_*` (multi-hot), `country_*` / `top_country`, `num_production_companies`, `director_prev_movies_count`, `director_prev_avg_rating`, `cast_top3_prev_avg_rating`, `cast_top3_prev_movies_sum`, `plot_char_len`, `plot_emb_0..N` (nếu bật text embedding).
+- **Định danh & Split:** `tconst` (unique), `release_year` (int), `split` (`train` | `val` | `test` | `prospective`), `target_rating` (`y`, float — lấy từ `rating_snapshots` mới nhất), `eval_num_votes` (metadata chỉ dùng cho slice evaluation/sample_weight của TV3/TV4, **tuyệt đối không** đưa vào vector `X`).
+- **66 Features lõi hợp lệ (`as-of t₀`):** `runtime_minutes`, `release_month`, `budget_usd` (float\|null), `log_budget_usd`, `is_budget_missing` (0/1), `genre_*` (multi-hot), `country_*`, `num_production_companies`, `director_prev_movies_count`, `director_prev_avg_rating`, `is_debut_director`, `cast_top3_prev_avg_rating`, `cast_top3_prev_movies_sum`, `plot_char_len`, `has_plot_summary`, `plot_emb_0..15`.
+- **FeatureBlock Plugins (ADR-0001 — gắn qua `FeatureTransformer(extra_blocks=[...])`):**
+  - `WikidataExtendedFeatureBlock` (nguồn `wikidata_extended`, `supports_as_of=True`): mặc định `include_distributor_features=False` xuất **19 cột sạch** (`wd_release_month/sin/cos` từ `MIN(P577)` sửa bug `release_month=12`, `wd_is_franchise`, 10 cột `wd_lang_*`, `wd_ext_budget_*`, `wd_ext_num_companies`, `is_wd_ext_missing`).
+  - `ImdbAkasFeatureBlock` (nguồn `imdb_akas`, `supports_as_of=False`): mặc định `include_count_features=False` chỉ xuất **7 cột sạch geo/festival** (`akas_has_us/gb/jp/in/fr`, `akas_has_festival`, `is_akas_missing`), khóa các cột đếm proxy `num_votes`.
 - **DANH SÁCH CỘT CẤM (`FORBIDDEN_LEAKAGE_COLUMNS` trong `config.py`):** `num_votes`, `numVotes`, `average_rating`, `averageRating`, `target_rating`, `worldwide_gross`, `domestic_gross`, `awards`, `num_user_reviews`, `num_critic_reviews`.
 
 #### Contract 5 — Prediction API Contract (Ranh giới TV1/2/4 $\leftrightarrow$ TV5)
@@ -170,19 +174,43 @@ uv run ruff check .                # Kiểm tra lỗi format/syntax code
 uv run pytest -v                   # Chạy test (test_contracts & test_api xanh ngay từ Day 0!)
 ```
 
-Khi bắt đầu thực hiện phần của mình theo chu trình **TDD (Red $\rightarrow$ Green $\rightarrow$ Refactor)**:
-1. Mở file `tests/test_<phan_cua_ban>.py`, gỡ bỏ dòng `@pytest.mark.skip(...)` ở test đầu tiên.
-2. Chạy `uv run pytest tests/test_<phan_cua_ban>.py -v` $\rightarrow$ thấy báo **FAILED (`NotImplementedError`)** *(Red)*.
-3. Mở file tương ứng trong `src/movierating/...`, xóa `raise NotImplementedError(...)` và viết code thực thi cho tới khi test **PASSED** *(Green)*.
+Khi bắt đầu thực hiện phần của mình theo chu trình **3-Tier Pipeline Gate TDD (Red $\rightarrow$ Green $\rightarrow$ Refactor)**:
+- Bộ test được tổ chức thành 3 tầng tương ứng CI ([.github/workflows/ci.yml](../../.github/workflows/ci.yml)):
+  1. `tests/unit/` — Unit tests cho từng module & plugin.
+  2. `tests/contracts/` — Hợp đồng biên (`config`/`schemas`, DB 7 bảng, `feature_table`, API).
+  3. `tests/ml_invariants/` — Anti-leakage, Train-Serving Skew, Dirty-data resilience, Determinism/Idempotency, Behavioral smoke.
+- Các module TV3/TV4 chưa cài đặt dùng `@pytest.mark.xfail(strict=True, raises=NotImplementedError)` (tuyệt đối **không** dùng `@pytest.mark.skip`). Khi triển khai xong một hàm, gỡ `xfail` và đảm bảo toàn bộ 3 tầng xanh:
+  ```bash
+  uv run ruff check .
+  uv run ruff format --check src/movierating/preparation/ tests/ scripts/
+  uv run pytest tests/ -v
+  ```
 
 ---
 
-## Phần D — Bảng Ma trận Vai trò, Trách nhiệm & Handoff
+## Phần D — WBS Tổng Thể & Ma trận Vai trò, Trách nhiệm, Handoff
 
-| Thành viên | Playbook chi tiết | File Code chính (`src/movierating/...`) | File Test TDD (`tests/...`) | Bàn giao cho ai? |
+### 1. Work Breakdown Structure (WBS) theo Wave & Trạng thái hiện tại
+
+| Mã WBS | Gói công việc | Chủ trì | Trạng thái | Đầu ra / Mốc kiểm chứng |
 | :--- | :--- | :--- | :--- | :--- |
-| **TV1** | [TV1_data_engineering.md](./TV1_data_engineering.md) | `ingestion/`, `storage/`, `config.py` | [tests/test_ingestion.py](../../tests/test_ingestion.py) | DB + `sample_1000.parquet` $\rightarrow$ TV2; `fetch_movie_ondemand()` $\rightarrow$ TV5 |
-| **TV2** | [TV2_data_prep_features.md](./TV2_data_prep_features.md) | `preparation/` (`matching.py`, `cleaners.py`, `history_features.py`, `cohort.py`, `text_features.py`, `transformer.py`) | [tests/test_features.py](../../tests/test_features.py) | `feature_table.parquet` $\rightarrow$ TV3, TV4; `FeatureTransformer` $\rightarrow$ TV5 |
-| **TV3** | [TV3_eda_modeling.md](./TV3_eda_modeling.md) | `modeling/` (`eda.py`, `baselines.py`, `train.py`, `ablation.py`, `tune.py`) | [tests/test_modeling.py](../../tests/test_modeling.py) | Model artifact + experiment runs $\rightarrow$ TV4 |
-| **TV4** | [TV4_eval_xai_mlops.md](./TV4_eval_xai_mlops.md) | `evaluation/` (`registry.py`, `metrics.py`, `conformal.py`, `xai.py`, `error_analysis.py`, `prospective.py`, `drift.py`) | [tests/test_evaluation_xai.py](../../tests/test_evaluation_xai.py) | Model `Production` (MLflow) + `explain_single()` $\rightarrow$ TV5 |
-| **TV5** | [TV5_api_ui_integration.md](./TV5_api_ui_integration.md) | `serving/api.py`, `serving/service.py`, `ui/app.py`, `Dockerfile` | [tests/test_api.py](../../tests/test_api.py) | Hệ thống chạy End-to-End $\rightarrow$ Hội đồng & Nhóm |
+| **W0** | Chốt Contracts v0.1 (`t₀=0`, `MIN_NUM_VOTES=100`, DuckDB/Parquet, API Contract) | Cả 5 TV | **Hoàn thành** | `config.py`, `schemas.py`, `tests/contracts/` xanh |
+| **W1.1** | Ingestion IMDb TSV + Wikidata `P345` + Wikipedia `as-of t₀` + `fetch_movie_ondemand()` | TV1 | **Hoàn thành** | DB `54.456` phim hợp lệ, `acquisition_stats.json` |
+| **W1.2** | Refactor TV1 SOLID (`pipeline.py`, `SourceRegistry`) + **ADR-0001 Bronze `source_enrichment_raw`** | TV1 (+ TV2) | **Hoàn thành** | [ADR-0001](../adr/0001-multi-source-ingestion-and-resolution.md), `tests/contracts/test_db_contract.py` |
+| **W2.1** | TV2 Cleaners, Multi-source Resolution (`reconcile_sources`), Cast/Crew History `as-of t₀`, vectorized `FeatureTransformer` (`fit`/`transform`) | TV2 | **Hoàn thành** | `feature_table.parquet` (`54.456` dòng), `data_funnel.json`, `refactor_after_scorecard.json` (skew `6.94e-17`) |
+| **W2.2** | Mở rộng nguồn #4 (`imdb_akas` clean geo/festival) & nguồn #5 (`wikidata_extended` `P577`/`P179`/`P364`/`P2130`, `12.523` phim gồm 100% `Val 2024`) + Ablation `Val 2024` | TV1 + TV2 | **Hoàn thành (12.5k; 100% Val 2024)** | `ablation_imdb_akas_val2024.json`, `ablation_wikidata_extended_val2024.json` (`-1.55%` MAE matched, `-8.2%` nhóm có budget) |
+| **W2.3** | Backfill nốt `41.933` phim `wikidata_extended` (~1.6h resumable) & rebuild `feature_table.parquet` phủ 100% | TV1 + TV2 | **Kế hoạch tiếp theo** | `wikidata_extended_stats.json` (`stored_total >= 54456`), `feature_table.parquet` v2 |
+| **W2.4** | EDA 2015–2025, Baselines, LightGBM/CatBoost/XGBoost, Ablation & Optuna trên `Val 2024` | TV3 | **Sẵn sàng triển khai** | `eda_*.png`, `model_comparison.csv`, `ablation_study.csv`, `models/best_model.joblib` |
+| **W2.5** | MLflow Registry + Model Gate, SHAP, Conformal 80%, Error Analysis trên `Test 2025` | TV4 | **Sẵn sàng triển khai** | Model `Production` trên MLflow, `shap_summary.png`, top-20 error analysis |
+| **W3.1** | Tích hợp `RealPredictionService` (tối ưu index `people_history` `< 60ms`), 3 tab UI, Docker Compose & CI | TV5 | **Chờ W2.4–W2.5** | `docker compose up` chạy sạch End-to-End |
+| **W3.2** | `snapshot_job.py` cập nhật `rating_snapshots`, Prospective Live Eval 2026+ & Data Drift | TV1 + TV4 | **Chờ W3.1** | Bảng Predicted vs. Actual 10–20 phim mới 2026+ |
+
+### 2. Bảng Ma trận Vai trò, File sở hữu & Handoff
+
+| Thành viên | Playbook chi tiết | File Code chính (`src/movierating/...`) | Bộ Test 3 tầng (`tests/...`) | Bàn giao cho ai? |
+| :--- | :--- | :--- | :--- | :--- |
+| **TV1** | [TV1_data_engineering.md](./TV1_data_engineering.md) | `ingestion/` (`imdb_tsv`, `wikidata`, `wikidata_extended`, `wikipedia`, `imdb_akas`, `pipeline`, `batch_runner`, `ondemand`, `snapshot_job`), `storage/db.py`, `config.py` | `tests/unit/test_ingestion_connectors.py`, `test_imdb_akas_extension.py`, `test_wikidata_extended.py`, `tests/contracts/test_db_contract.py` | DB 7 bảng + `sample_1000.parquet` $\rightarrow$ TV2; `fetch_movie_ondemand()` $\rightarrow$ TV5 |
+| **TV2** | [TV2_data_prep_features.md](./TV2_data_prep_features.md) | `preparation/` (`matching`, `cleaners`, `history_features`, `cohort`, `text_features`, `transformer`, `akas_features`, `wikidata_extended_features`) | `tests/unit/test_cleaners.py`, `test_matching_logic.py`, `test_history_and_cohort.py`, `tests/contracts/test_feature_table_contract.py`, `tests/ml_invariants/*` | `feature_table.parquet` + `FeatureBlock` plugins $\rightarrow$ TV3, TV4; `FeatureTransformer` $\rightarrow$ TV5 |
+| **TV3** | [TV3_eda_modeling.md](./TV3_eda_modeling.md) | `modeling/` (`eda.py`, `baselines.py`, `train.py`, `ablation.py`, `tune.py`) | `tests/ml_invariants/test_behavioral_smoke.py` + unit tests mới trong `tests/unit/` | Model artifact + experiment runs $\rightarrow$ TV4 |
+| **TV4** | [TV4_eval_xai_mlops.md](./TV4_eval_xai_mlops.md) | `evaluation/` (`registry.py`, `metrics.py`, `conformal.py`, `xai.py`, `error_analysis.py`, `prospective.py`, `drift.py`) | `tests/unit/test_metrics_and_gate.py`, `tests/ml_invariants/test_behavioral_smoke.py` | Model `Production` (MLflow) + `explain_single()` $\rightarrow$ TV5 |
+| **TV5** | [TV5_api_ui_integration.md](./TV5_api_ui_integration.md) | `serving/api.py`, `serving/service.py`, `ui/app.py`, `Dockerfile` | `tests/contracts/test_api_contracts.py` | Hệ thống chạy End-to-End $\rightarrow$ Hội đồng & Nhóm |

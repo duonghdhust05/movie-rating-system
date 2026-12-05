@@ -26,7 +26,7 @@ flowchart LR
 
 ## Cấu trúc Repository & Phân quyền sở hữu (Ownership)
 
-Nhìn vào cây thư mục dưới đây, mỗi thành viên biết chính xác file code, file test và tài liệu hướng dẫn thuộc trách nhiệm của mình:
+Nhìn vào cây thư mục dưới đây, mỗi thành viên biết chính xác file code, file test (3 tầng Pipeline Gate) và tài liệu hướng dẫn thuộc trách nhiệm của mình:
 
 ```text
 movie-rating-system/
@@ -34,64 +34,85 @@ movie-rating-system/
 ├─ .env.example                      # Mẫu biến môi trường (chung)
 ├─ Dockerfile                        # Đóng gói container (TV5)
 ├─ docker-compose.yml                # Khởi chạy api + ui + mlflow (TV5)
-├─ .github/workflows/ci.yml          # CI chạy ruff + pytest tự động (TV5)
+├─ .github/workflows/ci.yml          # CI 3 tầng: lint/format -> unit/contracts -> ml_invariants (TV5 / Chung)
+├─ scripts/
+│  └─ eval_refactor_scorecard.py     # Bộ chấm điểm 4 trục (Parity, Metrics, Extensibility, Perf)
 ├─ data/
 │  ├─ raw/                           # Dữ liệu thô IMDb TSV / Parquet (TV1)
 │  ├─ sample/                        # sample_1000.parquet để dev & test nhanh (TV1)
 │  └─ processed/                     # feature_table.parquet đã lọc leakage (TV2)
-├─ models/                           # Model artifacts cục bộ (TV3 / TV4)
+├─ models/                           # Model artifacts cục bộ & PCA/people_history (TV2 / TV3 / TV4)
 ├─ docs/
-│  ├─ reports/                       # Biểu đồ EDA, SHAP, bảng đánh giá (TV3 / TV4)
-│  └─ playbooks/                     # Bộ tài liệu hướng dẫn chi tiết cho 5 thành viên
+│  ├─ adr/                           # Architecture Decision Records (ADR-0001: Multi-Source Bronze)
+│  ├─ reports/                       # Báo cáo funnel, scorecard, ablation Val 2024, EDA, SHAP
+│  └─ playbooks/                     # Bộ tài liệu hướng dẫn & WBS chi tiết cho 5 thành viên
 ├─ src/movierating/
-│  ├─ config.py                      # Hằng số chung & Draft Contracts v0.1 (TV1 / Chung)
-│  ├─ schemas.py                     # Pydantic schemas cho Raw & API Contract (Chung)
-│  ├─ storage/                       # DB schema & connection helper (TV1)
-│  ├─ ingestion/                     # IMDb TSV, Wikidata, Wiki revisions, On-demand (TV1)
-│  ├─ preparation/                   # Matching, cleaners, history as-of t0, transformer (TV2)
+│  ├─ config.py                      # Hằng số chung & Contracts v0.1 (TV1 / Chung)
+│  ├─ schemas.py                     # Pydantic schemas cho Raw, Bronze & API Contract (Chung)
+│  ├─ storage/                       # DB schema 7 bảng (gồm Bronze source_enrichment_raw) (TV1)
+│  ├─ ingestion/                     # IMDb TSV, Wikidata/Extended P577, Wiki as-of t0, AKAs, On-demand, Pipeline (TV1)
+│  ├─ preparation/                   # Multi-source matching, cleaners, history as-of t0, transformer, FeatureBlock plugins (TV2)
 │  ├─ modeling/                      # EDA, Baselines, Train, Ablation, Optuna (TV3)
 │  ├─ evaluation/                    # MLflow, Metrics, Conformal, SHAP, Drift, Live (TV4)
 │  └─ serving/                       # FastAPI endpoints & Mock/Real service (TV5)
 ├─ ui/
 │  └─ app.py                         # Giao diện Streamlit 3 tab (TV5)
-└─ tests/
-   ├─ test_contracts.py              # Test config & Pydantic contracts (chạy ngay Day 0)
-   ├─ test_ingestion.py              # TDD suite cho TV1
-   ├─ test_features.py               # TDD suite & Anti-Leakage test cho TV2
-   ├─ test_modeling.py               # TDD suite cho TV3
-   ├─ test_evaluation_xai.py         # TDD suite cho TV4
-   └─ test_api.py                    # TDD suite cho TV5 (chạy ngay với USE_MOCK=true)
+└─ tests/                            # 3-Tier Pipeline Gate (131 passed, 4 strict-xfail cho TV3/TV4)
+   ├─ unit/                          # Logic đơn vị & plugin (cleaners, matching, connectors, akas, wikidata_ext)
+   ├─ contracts/                     # Hợp đồng biên (config/schemas, DB 7 bảng, feature_table, API)
+   └─ ml_invariants/                 # Chặn leakage, train-serving skew, dirty-data, determinism, smoke
 ```
 
 ---
 
-## Tài liệu hướng dẫn chi tiết (Playbooks)
+## Trạng thái WBS & Các cập nhật kiến trúc mới nhất (Cập nhật 2026-12-05)
 
-Mỗi thành viên bắt buộc đọc **Master Guide** trước, sau đó làm theo đúng từng bước trong Playbook của mình:
+> **Quyết định kiến trúc chuẩn:** [ADR-0001 — Multi-Source Ingestion (Bronze), Entity Resolution & Survivorship Policy](docs/adr/0001-multi-source-ingestion-and-resolution.md) (đã nghiệm thu bằng 4-Axis Scorecard tại [refactor_after_scorecard.json](docs/reports/refactor_after_scorecard.json)).
 
-| Thành viên | Playbook chi tiết | Nội dung chính |
+| Giai đoạn (WBS) | Hạng mục chính | Chủ trì | Trạng thái | Bằng chứng / Báo cáo |
+| :--- | :--- | :--- | :--- | :--- |
+| **Wave 0** | Chốt Contracts v0.1 (`t₀=0`, `MIN_NUM_VOTES=100`, DuckDB/Parquet, API Contract) | Cả 5 TV | **Hoàn thành** | [Master Guide](docs/playbooks/00_MASTER_GUIDE_AND_PRE_WAVE0.md) |
+| **Wave 1** | IMDb TSV (`54.456` cohort hợp lệ), Wikidata `P345`, DB schema, TDD 3 tầng, Mock API & UI | TV1, TV2, TV5 | **Hoàn thành** | [acquisition_stats.json](docs/reports/acquisition_stats.json) |
+| **Wave 2A** | Refactor TV1 SOLID + **ADR-0001 Bronze `source_enrichment_raw`** (`supports_as_of`, `field_provenance`, per-source checkpoint, fault isolation) | TV1 (+ TV2) | **Hoàn thành** | [ADR-0001](docs/adr/0001-multi-source-ingestion-and-resolution.md) |
+| **Wave 2B** | TV2 `FeatureTransformer` chuẩn sklearn `fit`/`transform` (single-pass, vectorized), `FeatureBlock` Protocol, `feature_table.parquet` (`54.456` phim), skew `6.94e-17` | TV2 | **Hoàn thành** | [data_funnel.json](docs/reports/data_funnel.json), [refactor_after_scorecard.json](docs/reports/refactor_after_scorecard.json) |
+| **Wave 2C** | Mở rộng nguồn #4 (`imdb_akas`, mặc định sạch geo/festival) & nguồn #5 (**Wikidata Extended `as-of t₀`**: `P577 MIN`, `P179`, `P364`, `P2130`, mặc định tách `P750` proxy) + Ablation `Val 2024` | TV1 + TV2 | **Hoàn thành (12.5k/54k; 100% Val 2024)** | [ablation_imdb_akas_val2024.json](docs/reports/ablation_imdb_akas_val2024.json), [ablation_wikidata_extended_val2024.json](docs/reports/ablation_wikidata_extended_val2024.json) |
+| **Wave 2D** | Backfill nốt `41.933` phim `wikidata_extended` (~1.6h có resume) & rebuild `feature_table.parquet` phủ 100% | TV1 + TV2 | **Kế hoạch ngày kế tiếp** | [wikidata_extended_stats.json](docs/reports/wikidata_extended_stats.json) |
+| **Wave 2E** | EDA 2015–2025, Baseline vs LightGBM/CatBoost/XGBoost, Optuna trên `Val 2024` (Baseline hiện tại: `MAE = 0.7925`, +WD sạch dự phóng `~0.779–0.781`) | TV3 | **Tiếp theo (Sẵn sàng nhận bàn giao)** | [Playbook TV3](docs/playbooks/TV3_eda_modeling.md) |
+| **Wave 2F** | MLflow Registry + Model Gate, SHAP, Conformal 80%, Error Analysis trên `Test 2025` | TV4 | **Tiếp theo** | [Playbook TV4](docs/playbooks/TV4_eval_xai_mlops.md) |
+| **Wave 3** | `RealPredictionService` (tối ưu index `people_history` `< 60ms`), Docker Compose, `snapshot_job`, Prospective Live Eval 2026+ | TV5, TV4, TV1 | **Chưa bắt đầu** | [Playbook TV5](docs/playbooks/TV5_api_ui_integration.md) |
+
+---
+
+## Tài liệu hướng dẫn chi tiết (Playbooks & ADR)
+
+Mỗi thành viên bắt buộc đọc **Master Guide** và **ADR-0001** trước, sau đó làm theo đúng từng bước trong Playbook của mình:
+
+| Thành viên | Tài liệu chi tiết | Nội dung chính |
 | :--- | :--- | :--- |
-| **Chung cả 5 TV** | [00_MASTER_GUIDE_AND_PRE_WAVE0.md](docs/playbooks/00_MASTER_GUIDE_AND_PRE_WAVE0.md) | Kiến trúc tổng thể, từ điển thuật ngữ, Draft Contracts v0.1 & Setup máy |
-| **TV1 (Tran Tien Dung) — Data Engineering** | [TV1_data_engineering.md](docs/playbooks/TV1_data_engineering.md) | IMDb TSV, DB schema, Wikidata `P345`, Wikipedia Revisions `as-of t₀`, On-demand |
-| **TV2 (Ha Duc Duong) — Data Prep & Features** | [TV2_data_prep_features.md](docs/playbooks/TV2_data_prep_features.md) | Entity Matching 2 tầng, Cleaners, Cast/Crew History `as-of t₀`, Anti-Leakage |
-| **TV3 (Lang Hong Nguyet Anh) — EDA & Modeling** | [TV3_eda_modeling.md](docs/playbooks/TV3_eda_modeling.md) | EDA 2015–2025, Temporal Split, Baselines, LightGBM/CatBoost, Optuna |
-| **TV4 (Tran Sy Nguyen) — Eval, XAI & MLOps** | [TV4_eval_xai_mlops.md](docs/playbooks/TV4_eval_xai_mlops.md) | MLflow Registry, SHAP, Conformal Prediction, Prospective Live Eval |
+| **Chung cả 5 TV** | [00_MASTER_GUIDE_AND_PRE_WAVE0.md](docs/playbooks/00_MASTER_GUIDE_AND_PRE_WAVE0.md) | Kiến trúc tổng thể, từ điển thuật ngữ, Contracts 7 bảng, WBS & Setup máy |
+| **Kiến trúc đa nguồn** | [ADR-0001](docs/adr/0001-multi-source-ingestion-and-resolution.md) ([Index](docs/adr/README.md)) | Bronze `source_enrichment_raw`, `supports_as_of`, `reconcile_sources`, `FeatureBlock` Protocol |
+| **TV1 (Tran Tien Dung) — Data Engineering** | [TV1_data_engineering.md](docs/playbooks/TV1_data_engineering.md) | IMDb TSV, DB 7 bảng, Wikidata `P345`/`P577`, Wikipedia `as-of t₀`, AKAs, On-demand |
+| **TV2 (Ha Duc Duong) — Data Prep & Features** | [TV2_data_prep_features.md](docs/playbooks/TV2_data_prep_features.md) | Multi-source Resolution, Cleaners, Cast/Crew History `as-of t₀`, `FeatureTransformer` & `FeatureBlock` |
+| **TV3 (Lang Hong Nguyet Anh) — EDA & Modeling** | [TV3_eda_modeling.md](docs/playbooks/TV3_eda_modeling.md) | EDA 2015–2025, Temporal Split, Baselines, LightGBM/CatBoost, Ablation & Optuna |
+| **TV4 (Tran Sy Nguyen) — Eval, XAI & MLOps** | [TV4_eval_xai_mlops.md](docs/playbooks/TV4_eval_xai_mlops.md) | MLflow Registry, SHAP, Conformal Interval, Proxy Audit & Prospective Live Eval |
 | **TV5 (Vu Nhat Minh Duong) — API, UI & Integration** | [TV5_api_ui_integration.md](docs/playbooks/TV5_api_ui_integration.md) | FastAPI (Mock + Real), Streamlit UI, Docker Compose, GitHub Actions CI |
 
 ---
 
-## Quickstart (Chạy thử ngay từ Day 0)
+## Quickstart (Chạy thử & Kiểm tra 3-Tier Pipeline Gate)
 
 1. **Cài đặt dependencies:**
    ```bash
    cp .env.example .env
    uv sync
    ```
-2. **Kiểm tra linter & test khung:**
+2. **Chạy 3-Tier Pipeline Gate (Linter + Format + Unit/Contracts/ML Invariants):**
    ```bash
    uv run ruff check .
-   uv run pytest -v
+   uv run ruff format --check src/movierating/preparation/ tests/ scripts/
+   uv run pytest tests/ -v
    ```
+   *(Lưu ý: 4 test của các module TV3/TV4 chưa triển khai được đánh dấu `@pytest.mark.xfail(strict=True, raises=NotImplementedError)` — tuyệt đối không dùng `@pytest.mark.skip`.)*
 3. **Chạy thử Backend API & Web UI ở chế độ Mock (`USE_MOCK=true`):**
    ```bash
    # Terminal 1: FastAPI
