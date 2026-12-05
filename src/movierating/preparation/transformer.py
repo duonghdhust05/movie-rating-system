@@ -200,6 +200,39 @@ def _vectorized_release_month(df: pd.DataFrame) -> np.ndarray:
     return months
 
 
+def _coerce_budget_amounts(amt_series: pd.Series, n: int) -> np.ndarray:
+    """Safely convert budget_amount series to float64, rejecting booleans and collections."""
+    if pd.api.types.is_bool_dtype(amt_series):
+        return np.full(n, np.nan, dtype=np.float64)
+    if pd.api.types.is_numeric_dtype(amt_series):
+        return pd.to_numeric(amt_series, errors="coerce").to_numpy(
+            dtype=np.float64, na_value=np.nan
+        )
+    sanitized = [
+        None if isinstance(v, bool | list | tuple | dict | set | np.ndarray) else v
+        for v in amt_series.tolist()
+    ]
+    return pd.to_numeric(pd.Series(sanitized), errors="coerce").to_numpy(
+        dtype=np.float64, na_value=np.nan
+    )
+
+
+def _resolve_currency_fx(df: pd.DataFrame, pos_mask: np.ndarray, n: int) -> np.ndarray:
+    """Resolve USD FX multipliers for positive budget rows."""
+    if "budget_currency" not in df.columns:
+        return np.ones(n, dtype=np.float64)
+    raw_curr = df["budget_currency"].tolist()
+    fx = np.full(n, np.nan, dtype=np.float64)
+    for idx in np.flatnonzero(pos_mask):
+        curr = raw_curr[idx]
+        if curr is None or (isinstance(curr, float) and np.isnan(curr)):
+            fx[idx] = 1.0
+        elif isinstance(curr, str):
+            key = curr.strip().lower()
+            fx[idx] = 1.0 if not key else _FX_TO_USD_LOWER.get(key, np.nan)
+    return fx
+
+
 def _vectorized_budget_features(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Vectorized budget resolution: structured (amount, currency) first, budget_raw fallback."""
     n = len(df)
@@ -210,37 +243,10 @@ def _vectorized_budget_features(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarra
     budget_usd = np.full(n, np.nan, dtype=np.float64)
 
     if "budget_amount" in df.columns:
-        amt_series = df["budget_amount"]
-        if pd.api.types.is_bool_dtype(amt_series):
-            amounts = np.full(n, np.nan, dtype=np.float64)
-        elif pd.api.types.is_numeric_dtype(amt_series):
-            amounts = pd.to_numeric(amt_series, errors="coerce").to_numpy(
-                dtype=np.float64, na_value=np.nan
-            )
-        else:
-            sanitized = [
-                None if isinstance(v, bool | list | tuple | dict | set | np.ndarray) else v
-                for v in amt_series.tolist()
-            ]
-            amounts = pd.to_numeric(pd.Series(sanitized), errors="coerce").to_numpy(
-                dtype=np.float64, na_value=np.nan
-            )
-
+        amounts = _coerce_budget_amounts(df["budget_amount"], n)
         pos_mask = np.isfinite(amounts) & (amounts > 0.0)
         if pos_mask.any():
-            if "budget_currency" in df.columns:
-                raw_curr = df["budget_currency"].tolist()
-                fx = np.full(n, np.nan, dtype=np.float64)
-                for idx in np.flatnonzero(pos_mask):
-                    curr = raw_curr[idx]
-                    if curr is None or (isinstance(curr, float) and np.isnan(curr)):
-                        fx[idx] = 1.0
-                    elif isinstance(curr, str):
-                        key = curr.strip().lower()
-                        fx[idx] = 1.0 if not key else _FX_TO_USD_LOWER.get(key, np.nan)
-            else:
-                fx = np.ones(n, dtype=np.float64)
-
+            fx = _resolve_currency_fx(df, pos_mask, n)
             resolved = pos_mask & np.isfinite(fx)
             if resolved.any():
                 budget_usd[resolved] = np.round(amounts[resolved] * fx[resolved], 2)
@@ -261,6 +267,27 @@ def _vectorized_budget_features(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarra
     return budget_usd, log_budget_usd, is_budget_missing
 
 
+def _encode_multihot_matrix(
+    df: pd.DataFrame,
+    column: str,
+    index_map: dict[str, int],
+    n_cols: int,
+    *,
+    fallback_idx: int | None = None,
+) -> np.ndarray:
+    """Encode a list-valued column into a dense int64 multi-hot matrix."""
+    n = len(df)
+    matrix = np.zeros((n, n_cols), dtype=np.int64)
+    if column not in df.columns or n == 0:
+        return matrix
+    for row_idx, raw_value in enumerate(df[column].tolist()):
+        for token in parse_string_list(raw_value):
+            col_idx = index_map.get(token.lower(), fallback_idx)
+            if col_idx is not None:
+                matrix[row_idx, col_idx] = 1
+    return matrix
+
+
 def _build_static_features_frame(df: pd.DataFrame) -> pd.DataFrame:
     """Vectorized builder for all static pre-release features (shared by batch & single)."""
     n = len(df)
@@ -277,20 +304,10 @@ def _build_static_features_frame(df: pd.DataFrame) -> pd.DataFrame:
     else:
         num_companies = np.zeros(n, dtype=np.int64)
 
-    country_matrix = np.zeros((n, len(COUNTRY_COLUMNS)), dtype=np.int64)
-    if "countries" in df.columns and n > 0:
-        for row_idx, raw_countries in enumerate(df["countries"].tolist()):
-            for country in parse_string_list(raw_countries):
-                col_idx = _COUNTRY_INDEX_MAP.get(country.lower(), _COUNTRY_OTHER_IDX)
-                country_matrix[row_idx, col_idx] = 1
-
-    genre_matrix = np.zeros((n, len(GENRE_COLUMNS)), dtype=np.int64)
-    if "genres" in df.columns and n > 0:
-        for row_idx, raw_genres in enumerate(df["genres"].tolist()):
-            for genre in parse_string_list(raw_genres):
-                col_idx = _GENRE_INDEX_MAP.get(genre.lower())
-                if col_idx is not None:
-                    genre_matrix[row_idx, col_idx] = 1
+    country_matrix = _encode_multihot_matrix(
+        df, "countries", _COUNTRY_INDEX_MAP, len(COUNTRY_COLUMNS), fallback_idx=_COUNTRY_OTHER_IDX
+    )
+    genre_matrix = _encode_multihot_matrix(df, "genres", _GENRE_INDEX_MAP, len(GENRE_COLUMNS))
 
     data: dict[str, Any] = {
         "runtime_minutes": runtime_arr,

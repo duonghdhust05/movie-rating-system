@@ -3,7 +3,7 @@
   "recorded_at": "2026-12-05",
   "axis1_architecture_complexity": {
     "c901_warnings_tv1": 0,
-    "c901_warnings_tv2": 4,
+    "c901_warnings_tv2": 0,
     "has_bronze_multi_source_table": true,
     "has_field_provenance_contract": true,
     "supports_per_source_backfill": true
@@ -26,8 +26,8 @@
   "axis4_performance_and_resilience": {
     "rows": 2000,
     "n_features": 58,
-    "batch_sec": 0.8034,
-    "single_ms": 60.12,
+    "batch_sec": 0.811,
+    "single_ms": 61.34,
     "zero_inf": true,
     "budget_fill_rate": 1.0,
     "runtime_fill_rate": 1.0,

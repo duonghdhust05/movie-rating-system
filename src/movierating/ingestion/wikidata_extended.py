@@ -153,6 +153,38 @@ def _split_pipe_unique(raw_val: str | None) -> list[str]:
     return out
 
 
+_PIPE_LIST_FIELDS: tuple[tuple[str, str], ...] = (
+    ("original_languages", "languages"),
+    ("distributors", "distributors"),
+    ("series_names", "seriesNames"),
+    ("countries", "countries"),
+    ("production_companies", "companies"),
+)
+
+
+def _merge_binding_into_bucket(bucket: dict[str, Any], row: dict[str, Any]) -> None:
+    """Merge one SPARQL binding row into a movie's grouped Bronze payload bucket."""
+    if bucket["wikidata_id"] is None:
+        bucket["wikidata_id"] = _extract_wikidata_id(row.get("filmUri", {}).get("value"))
+
+    parsed_pub = _parse_iso_date(row.get("earliestPubDate", {}).get("value"))
+    if parsed_pub is not None and (
+        bucket["earliest_pub_date"] is None or parsed_pub < bucket["earliest_pub_date"]
+    ):
+        bucket["earliest_pub_date"] = parsed_pub
+
+    if bucket["budget_amount"] is None:
+        parsed_budget = _parse_budget(row.get("budgetAmount", {}).get("value"))
+        if parsed_budget is not None:
+            bucket["budget_amount"] = parsed_budget
+            bucket["budget_currency"] = row.get("budgetCurrency", {}).get("value")
+
+    for field_key, binding_key in _PIPE_LIST_FIELDS:
+        for val in _split_pipe_unique(row.get(binding_key, {}).get("value")):
+            if val not in bucket[field_key]:
+                bucket[field_key].append(val)
+
+
 def _bindings_to_bronze_records(
     bindings: list[dict[str, Any]],
     *,
@@ -174,35 +206,8 @@ def _bindings_to_bronze_records(
 
     for row in bindings:
         imdb_id = row.get("imdb_id", {}).get("value")
-        if not imdb_id:
-            continue
-        bucket = grouped[imdb_id]
-
-        if bucket["wikidata_id"] is None:
-            bucket["wikidata_id"] = _extract_wikidata_id(row.get("filmUri", {}).get("value"))
-
-        parsed_pub = _parse_iso_date(row.get("earliestPubDate", {}).get("value"))
-        if parsed_pub is not None and (
-            bucket["earliest_pub_date"] is None or parsed_pub < bucket["earliest_pub_date"]
-        ):
-            bucket["earliest_pub_date"] = parsed_pub
-
-        if bucket["budget_amount"] is None:
-            parsed_budget = _parse_budget(row.get("budgetAmount", {}).get("value"))
-            if parsed_budget is not None:
-                bucket["budget_amount"] = parsed_budget
-                bucket["budget_currency"] = row.get("budgetCurrency", {}).get("value")
-
-        for field_key, binding_key in (
-            ("original_languages", "languages"),
-            ("distributors", "distributors"),
-            ("series_names", "seriesNames"),
-            ("countries", "countries"),
-            ("production_companies", "companies"),
-        ):
-            for val in _split_pipe_unique(row.get(binding_key, {}).get("value")):
-                if val not in bucket[field_key]:
-                    bucket[field_key].append(val)
+        if imdb_id:
+            _merge_binding_into_bucket(grouped[imdb_id], row)
 
     fallback_map = fallback_as_of_by_tconst or {}
     today = date.today()
@@ -388,6 +393,60 @@ def _fetch_batch_with_split(
         return left_found + right_found, left_done + right_done, left_err + right_err
 
 
+def _select_pending_movies(
+    pending: list[Any],
+    *,
+    years: Sequence[int] | None,
+    max_year: int | None,
+    order: str,
+    seed: int,
+    limit: int | None,
+) -> list[Any]:
+    """Filter, order, and truncate pending movies for a backfill run."""
+    selected = list(pending)
+    if years is not None:
+        year_set = {int(y) for y in years}
+        selected = [item for item in selected if item.start_year in year_set]
+    if max_year is not None:
+        selected = [
+            item for item in selected if item.start_year is not None and item.start_year <= max_year
+        ]
+    if order == "random":
+        rng = random.Random(seed)
+        rng.shuffle(selected)
+    if limit is not None:
+        selected = selected[:limit]
+    return selected
+
+
+def _build_batch_records_to_save(
+    completed_tconsts: list[str],
+    batch_by_tconst: dict[str, Any],
+    by_tconst: dict[str, SourceEnrichmentRecord],
+    fallback_dates: dict[str, date],
+) -> list[SourceEnrichmentRecord]:
+    """Build Bronze records for completed tconsts, inserting empty placeholders for misses."""
+    to_save: list[SourceEnrichmentRecord] = []
+    for tconst in completed_tconsts:
+        if tconst in by_tconst:
+            to_save.append(by_tconst[tconst])
+        else:
+            item = batch_by_tconst[tconst]
+            # Persist empty Bronze placeholder so resume skips queried misses
+            to_save.append(
+                SourceEnrichmentRecord(
+                    source_name=WIKIDATA_EXTENDED_SOURCE_NAME,
+                    source_record_id=tconst,
+                    tconst_hint=tconst,
+                    release_year=item.start_year,
+                    as_of_date=fallback_dates[tconst],
+                    supports_as_of=True,
+                    payload={},
+                )
+            )
+    return to_save
+
+
 def run_wikidata_extended_backfill(
     db_conn: Any,
     *,
@@ -425,18 +484,9 @@ def run_wikidata_extended_backfill(
         min_votes=effective_min_votes,
         source_name=WIKIDATA_EXTENDED_SOURCE_NAME,
     )
-    if years is not None:
-        year_set = {int(y) for y in years}
-        pending = [item for item in pending if item.start_year in year_set]
-    if max_year is not None:
-        pending = [
-            item for item in pending if item.start_year is not None and item.start_year <= max_year
-        ]
-    if order == "random":
-        rng = random.Random(seed)
-        rng.shuffle(pending)
-    if limit is not None:
-        pending = pending[:limit]
+    pending = _select_pending_movies(
+        pending, years=years, max_year=max_year, order=order, seed=seed, limit=limit
+    )
 
     newly_processed = 0
     http_errors = 0
@@ -468,24 +518,9 @@ def run_wikidata_extended_backfill(
                 continue
 
             by_tconst = {rec.tconst_hint: rec for rec in found_records if rec.tconst_hint}
-            to_save: list[SourceEnrichmentRecord] = []
-            for tconst in completed_tconsts:
-                item = batch_by_tconst[tconst]
-                if tconst in by_tconst:
-                    to_save.append(by_tconst[tconst])
-                else:
-                    # Persist empty Bronze placeholder so resume skips queried misses
-                    to_save.append(
-                        SourceEnrichmentRecord(
-                            source_name=WIKIDATA_EXTENDED_SOURCE_NAME,
-                            source_record_id=tconst,
-                            tconst_hint=tconst,
-                            release_year=item.start_year,
-                            as_of_date=fallback_dates[tconst],
-                            supports_as_of=True,
-                            payload={},
-                        )
-                    )
+            to_save = _build_batch_records_to_save(
+                completed_tconsts, batch_by_tconst, by_tconst, fallback_dates
+            )
             repo.save_source_records(to_save)
             newly_processed += len(to_save)
             if newly_processed % (batch_size * 5) == 0 or idx + batch_size >= len(pending):
