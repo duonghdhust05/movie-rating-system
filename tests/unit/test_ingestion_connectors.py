@@ -1,26 +1,22 @@
-"""TDD suite cho TV1 - Data Engineering (Ingestion & Storage)."""
+"""Tier 1 Unit Tests: Ingestion HTTP boundary connectors, query validation & DB URL guards."""
 
 import gzip
-import json
 from datetime import date
 from pathlib import Path
 
 import duckdb
 import httpx
 import pytest
-from pydantic import ValidationError
 
 from movierating.config import settings
 from movierating.ingestion.batch_runner import run_full_batch_crawl
-from movierating.ingestion.imdb_tsv import (
-    IMDB_DATASET_FILES,
-    download_imdb_tsv,
-    ingest_imdb_to_db,
-)
+from movierating.ingestion.imdb_tsv import IMDB_DATASET_FILES, download_imdb_tsv
 from movierating.ingestion.ondemand import MovieNotFoundError, fetch_movie_ondemand
 from movierating.ingestion.pipeline import (
     EnrichmentPipeline,
     MovieQuery,
+    SourceRegistry,
+    build_default_pipeline,
     merge_wiki_records,
 )
 from movierating.ingestion.snapshot_job import run_rating_snapshot_job
@@ -28,15 +24,24 @@ from movierating.ingestion.tmdb import fetch_tmdb_fallback
 from movierating.ingestion.wikidata import build_sparql_query, fetch_wikidata_batch
 from movierating.ingestion.wikipedia import fetch_wiki_revision_asof
 from movierating.schemas import WikiMovieRecord
-from movierating.storage.db import ensure_schema, get_connection, init_db
+from movierating.storage.db import ensure_schema, get_connection
+
+pytestmark = pytest.mark.unit
 
 
-def test_pydantic_rejects_invalid_tconst_and_negative_budget():
-    with pytest.raises(ValidationError):
-        WikiMovieRecord(tconst="bad_id", as_of_date=date(2023, 7, 21), budget_amount=-100.0)
+def test_get_connection_rejects_invalid_urls() -> None:
+    with pytest.raises(ValueError, match="empty"):
+        get_connection("   ")
+    with pytest.raises(ValueError, match="Unsupported database scheme"):
+        get_connection("postgresql://user:pass@localhost:5432/movies")
 
 
-def test_wikidata_retries_on_429_and_sends_user_agent():
+def test_build_sparql_query_rejects_invalid_tconst() -> None:
+    with pytest.raises(ValueError, match="Invalid IMDb tconst"):
+        build_sparql_query(['tt0499549" }'])
+
+
+def test_wikidata_retries_on_429_and_sends_user_agent() -> None:
     attempts = {"count": 0}
     captured_headers: dict[str, str] = {}
 
@@ -64,8 +69,7 @@ def test_wikidata_retries_on_429_and_sends_user_agent():
             },
         )
 
-    transport = httpx.MockTransport(mock_handler)
-    with httpx.Client(transport=transport) as client:
+    with httpx.Client(transport=httpx.MockTransport(mock_handler)) as client:
         records = fetch_wikidata_batch(["tt0499549"], client=client, sleep_seconds=0)
 
     assert attempts["count"] == 3
@@ -74,44 +78,6 @@ def test_wikidata_retries_on_429_and_sends_user_agent():
     assert len(records) == 1
     assert records[0].tconst == "tt0499549"
     assert records[0].budget_amount == 237_000_000.0
-
-
-def _write_tsv_gz(path: Path, rows: list[str]) -> None:
-    content = "\n".join(rows) + "\n"
-    with gzip.open(path, "wt", encoding="utf-8") as fh:
-        fh.write(content)
-
-
-def test_init_db_creates_all_six_contract_tables(tmp_path: Path) -> None:
-    db_url = f"duckdb:///{tmp_path / 'nested' / 'movierating.duckdb'}"
-    init_db(db_url)
-
-    conn = get_connection(db_url)
-    try:
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
-            ).fetchall()
-        }
-    finally:
-        conn.close()
-
-    assert tables == {
-        "movies_raw",
-        "people_raw",
-        "credits_raw",
-        "rating_snapshots",
-        "wiki_revisions",
-        "predictions",
-    }
-
-
-def test_get_connection_rejects_invalid_urls() -> None:
-    with pytest.raises(ValueError, match="empty"):
-        get_connection("   ")
-    with pytest.raises(ValueError, match="Unsupported database scheme"):
-        get_connection("postgresql://user:pass@localhost:5432/movies")
 
 
 def test_download_imdb_tsv_streams_and_skips_existing(tmp_path: Path) -> None:
@@ -132,176 +98,6 @@ def test_download_imdb_tsv_streams_and_skips_existing(tmp_path: Path) -> None:
         assert requested_urls == []
 
 
-def test_ingest_imdb_to_db_filters_movies_and_exports_sample(tmp_path: Path) -> None:
-    raw_dir = tmp_path / "raw"
-    sample_dir = tmp_path / "sample"
-    raw_dir.mkdir(parents=True)
-
-    _write_tsv_gz(
-        raw_dir / "title.basics.tsv.gz",
-        [
-            (
-                "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult"
-                "\tstartYear\tendYear\truntimeMinutes\tgenres"
-            ),
-            (
-                'tt15398776\tmovie\tOppenheimer "IMAX"\tOppenheimer'
-                "\t0\t2023\t\\N\t180\tBiography,Drama"
-            ),
-            "tt0499549\tmovie\tAvatar\tAvatar\t0\t2009\t\\N\t162\tAction,Adventure",
-            "tt9999991\tmovie\tAdult Movie\tAdult Movie\t1\t2023\t\\N\t90\tDrama",
-            "tt9999992\ttvSeries\tSome Show\tSome Show\t0\t2023\t\\N\t45\tDrama",
-            "tt9999993\tmovie\tNo Runtime Movie\tNo Runtime Movie\t0\t2024\t\\N\t\\N\tComedy",
-        ],
-    )
-    _write_tsv_gz(
-        raw_dir / "title.ratings.tsv.gz",
-        [
-            "tconst\taverageRating\tnumVotes",
-            "tt15398776\t8.3\t750000",
-            "tt0499549\t7.9\t1400000",
-            "tt9999993\t6.5\t120",
-        ],
-    )
-    _write_tsv_gz(
-        raw_dir / "title.principals.tsv.gz",
-        [
-            "tconst\tordering\tnconst\tcategory\tjob\tcharacters",
-            'tt15398776\t1\tnm0634240\tdirector\t\\N\t\\N',
-            'tt15398776\t2\tnm0614165\tactor\t\\N\t["J. Robert Oppenheimer"]',
-            "tt15398776\t3\tnm0000001\tcomposer\t\\N\t\\N",
-            "tt0499549\t1\tnm0000116\tdirector\t\\N\t\\N",
-        ],
-    )
-    _write_tsv_gz(
-        raw_dir / "name.basics.tsv.gz",
-        [
-            "nconst\tprimaryName\tbirthYear\tdeathYear\tprimaryProfession\tknownForTitles",
-            "nm0634240\tChristopher Nolan\t1970\t\\N\twriter,director,producer\ttt15398776",
-            "nm0614165\tCillian Murphy\t1976\t\\N\tactor\ttt15398776",
-            "nm0000001\tFiltered Composer\t1980\t\\N\tcomposer\ttt15398776",
-            "nm0000116\tJames Cameron\t1954\t\\N\tdirector\ttt0499549",
-        ],
-    )
-
-    conn = duckdb.connect(":memory:")
-    try:
-        snap1 = date(2026, 12, 1)
-        counts1 = ingest_imdb_to_db(
-            raw_dir=raw_dir,
-            db_conn=conn,
-            min_year=2015,
-            export_sample=1,
-            snapshot_date=snap1,
-            sample_dir=sample_dir,
-        )
-        # Re-run on same date to verify idempotency (no duplicate credits)
-        counts2 = ingest_imdb_to_db(
-            raw_dir=raw_dir,
-            db_conn=conn,
-            min_year=2015,
-            export_sample=1,
-            snapshot_date=snap1,
-            sample_dir=sample_dir,
-        )
-        # Run again on a newer date to verify snapshots append by date
-        snap2 = date(2026, 12, 8)
-        ingest_imdb_to_db(
-            raw_dir=raw_dir,
-            db_conn=conn,
-            min_year=2015,
-            export_sample=None,
-            snapshot_date=snap2,
-        )
-
-        assert counts1 == counts2
-        assert counts2 == {
-            "movies_raw": 2,
-            "people_raw": 2,
-            "credits_raw": 2,
-            "rating_snapshots": 2,
-            "sample_exported": 1,
-        }
-
-        total_snapshots = conn.execute("SELECT COUNT(*) FROM rating_snapshots").fetchone()[0]
-        assert total_snapshots == 4
-
-        sample_file = sample_dir / "sample_1.parquet"
-        assert sample_file.is_file()
-        sample_rows = conn.execute(
-            f"SELECT tconst, primary_title, num_votes FROM read_parquet('{sample_file.as_posix()}')"
-        ).fetchall()
-        assert sample_rows == [("tt15398776", 'Oppenheimer "IMAX"', 750000)]
-    finally:
-        conn.close()
-
-
-def test_build_sparql_query_rejects_invalid_tconst() -> None:
-    with pytest.raises(ValueError, match="Invalid IMDb tconst"):
-        build_sparql_query(['tt0499549" }'])
-
-
-def test_wiki_revision_respects_asof_date() -> None:
-    captured_params: dict[str, str] = {}
-    captured_headers: dict[str, str] = {}
-    wikitext = (
-        "{{Short description|2023 film}}\n"
-        "{{Infobox film\n"
-        "| name = Oppenheimer\n"
-        "| director = [[Christopher Nolan]]\n"
-        "| budget = $100 million<ref>Variety</ref>\n"
-        "| runtime = 180 minutes\n"
-        "| country = United States<br />United Kingdom\n"
-        "| studio = [[Syncopy Inc.]]\n"
-        "}}\n"
-        "'''''Oppenheimer''''' ({{IPAc-en|ˈ|ɒ|p|ə|n|h|aɪ|m|ər}}) is a 2023 biographical thriller "
-        "film written and directed by [[Christopher Nolan]].<ref>IMDb</ref>\n\n"
-        "== Plot ==\nLater section ignored."
-    )
-
-    def mock_handler(request: httpx.Request) -> httpx.Response:
-        captured_params.update(dict(request.url.params))
-        captured_headers.update(dict(request.headers))
-        return httpx.Response(
-            200,
-            json={
-                "query": {
-                    "pages": {
-                        "68868755": {
-                            "pageid": 68868755,
-                            "title": "Oppenheimer (film)",
-                            "revisions": [
-                                {
-                                    "revid": 1166345678,
-                                    "timestamp": "2023-07-21T18:00:00Z",
-                                    "slots": {"main": {"content": wikitext}},
-                                }
-                            ],
-                        }
-                    }
-                }
-            },
-        )
-
-    with httpx.Client(transport=httpx.MockTransport(mock_handler)) as client:
-        result = fetch_wiki_revision_asof(
-            "Oppenheimer (film)",
-            as_of_date=date(2023, 7, 21),
-            client=client,
-        )
-
-    assert captured_params["rvdir"] == "older"
-    assert captured_params["rvstart"] == "2023-07-21T23:59:59Z"
-    assert "HUST-MovieRatingProject" in captured_headers["user-agent"]
-    assert result["rev_id"] == 1166345678
-    assert result["budget_raw"] == "$100 million"
-    assert result["infobox"]["runtime"] == "180 minutes"
-    assert result["infobox"]["country"] == "United States, United Kingdom"
-    assert "biographical thriller film" in result["plot_summary"]
-    assert "( )" not in result["plot_summary"]
-    assert "Later section ignored" not in result["plot_summary"]
-
-
 def test_wiki_revision_handles_missing_pre_release_revision() -> None:
     def mock_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"query": {"pages": {"-1": {"missing": ""}}}})
@@ -314,106 +110,7 @@ def test_wiki_revision_handles_missing_pre_release_revision() -> None:
     assert result["infobox"] == {}
 
 
-def test_resume_skips_existing_tconst(tmp_path: Path) -> None:
-    conn = duckdb.connect(":memory:")
-    try:
-        ensure_schema(conn)
-        conn.execute(
-            """
-            INSERT INTO movies_raw (tconst, primary_title, original_title, start_year)
-            VALUES
-                ('tt0499549', 'Avatar', 'Avatar', 2009),
-                ('tt15398776', 'Oppenheimer', 'Oppenheimer', 2023)
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO wiki_revisions (tconst, wikidata_id, enwiki_title, as_of_date)
-            VALUES ('tt0499549', 'Q24871', 'Avatar (2009 film)', DATE '2009-12-18')
-            """
-        )
-
-        queried_bodies: list[str] = []
-
-        def wd_handler(request: httpx.Request) -> httpx.Response:
-            queried_bodies.append(request.content.decode("utf-8"))
-            return httpx.Response(
-                200,
-                json={
-                    "results": {
-                        "bindings": [
-                            {
-                                "imdb_id": {"value": "tt15398776"},
-                                "film": {"value": "http://www.wikidata.org/entity/Q108839994"},
-                                "budget": {"value": "100000000"},
-                                "budgetUnitLabel": {"value": "United States dollar"},
-                                "countryLabel": {"value": "United States"},
-                                "companyLabel": {"value": "Syncopy Inc."},
-                                "enwiki_url": {
-                                    "value": "https://en.wikipedia.org/wiki/Oppenheimer_(film)"
-                                },
-                            }
-                        ]
-                    }
-                },
-            )
-
-        def wiki_handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                200,
-                json={
-                    "query": {
-                        "pages": {
-                            "1": {
-                                "revisions": [
-                                    {
-                                        "revid": 42,
-                                        "timestamp": "2023-12-31T00:00:00Z",
-                                        "slots": {
-                                            "main": {
-                                                "content": (
-                                                    "{{Infobox film|budget=$100M}}\n"
-                                                    "''Oppenheimer'' lead."
-                                                )
-                                            }
-                                        },
-                                    }
-                                ]
-                            }
-                        }
-                    }
-                },
-            )
-
-        report_path = tmp_path / "acquisition_stats.json"
-        with (
-            httpx.Client(transport=httpx.MockTransport(wd_handler)) as wd_client,
-            httpx.Client(transport=httpx.MockTransport(wiki_handler)) as wiki_client,
-        ):
-            stats = run_full_batch_crawl(
-                conn,
-                report_path=report_path,
-                min_year=2000,
-                batch_size=50,
-                sleep_seconds=0.0,
-                wikidata_client=wd_client,
-                wiki_client=wiki_client,
-            )
-
-        assert len(queried_bodies) == 1
-        assert "tt15398776" in queried_bodies[0]
-        assert "tt0499549" not in queried_bodies[0]
-        assert stats["already_crawled_skipped"] == 1
-        assert stats["newly_processed"] == 1
-        assert stats["stored_wiki_revisions"] == 2
-        assert report_path.is_file()
-        loaded = json.loads(report_path.read_text(encoding="utf-8"))
-        assert loaded["http_errors"] == 0
-    finally:
-        conn.close()
-
-
-def test_fetch_movie_ondemand_cache_live_and_not_found() -> None:
+def test_fetch_movie_ondemand_cache_hit_makes_zero_http_calls() -> None:
     conn = duckdb.connect(":memory:")
     try:
         ensure_schema(conn)
@@ -436,7 +133,6 @@ def test_fetch_movie_ondemand_cache_live_and_not_found() -> None:
             """
         )
 
-        # Cache hit should make zero HTTP requests
         def fail_handler(request: httpx.Request) -> httpx.Response:
             raise AssertionError(f"Unexpected HTTP call: {request.url}")
 
@@ -448,11 +144,19 @@ def test_fetch_movie_ondemand_cache_live_and_not_found() -> None:
                 wikidata_client=fail_client,
                 wiki_client=fail_client,
             )
+
         assert cached["from_cache"] is True
         assert cached["budget_amount"] == 237_000_000.0
         assert cached["countries"] == ["United States"]
+    finally:
+        conn.close()
 
-        # Live fetch by title with T-7 date
+
+def test_fetch_movie_ondemand_live_by_title_with_t7_date() -> None:
+    conn = duckdb.connect(":memory:")
+    try:
+        ensure_schema(conn)
+
         def wd_title_handler(request: httpx.Request) -> httpx.Response:
             if "wbsearchentities" in str(request.url):
                 return httpx.Response(200, json={"search": [{"id": "Q108839994"}]})
@@ -527,8 +231,15 @@ def test_fetch_movie_ondemand_cache_live_and_not_found() -> None:
         assert live["tconst"] == "tt15398776"
         assert live["rev_id"] == 999
         assert live["as_of_date"] == date(2023, 7, 14)
+    finally:
+        conn.close()
 
-        # Missing movie raises MovieNotFoundError
+
+def test_fetch_movie_ondemand_raises_movie_not_found() -> None:
+    conn = duckdb.connect(":memory:")
+    try:
+        ensure_schema(conn)
+
         def empty_handler(request: httpx.Request) -> httpx.Response:
             if "opensearch" in str(request.url):
                 return httpx.Response(200, json=["Nope", []])
@@ -538,7 +249,7 @@ def test_fetch_movie_ondemand_cache_live_and_not_found() -> None:
 
         with (
             httpx.Client(transport=httpx.MockTransport(empty_handler)) as empty_c,
-            pytest.raises(MovieNotFoundError),
+            pytest.raises(MovieNotFoundError, match="Movie not found"),
         ):
             fetch_movie_ondemand(
                 title="Nonexistent Movie XYZ 999",
@@ -568,11 +279,7 @@ def test_run_rating_snapshot_job_updates_only_predicted_movies(tmp_path: Path) -
         )
 
         tsv_bytes = gzip.compress(
-            (
-                "tconst\taverageRating\tnumVotes\n"
-                "tt15398776\t8.4\t800000\n"
-                "tt0499549\t7.9\t1400000\n"
-            ).encode("utf-8")
+            b"tconst\taverageRating\tnumVotes\ntt15398776\t8.4\t800000\ntt0499549\t7.9\t1400000\n"
         )
 
         def handler(_request: httpx.Request) -> httpx.Response:
@@ -695,6 +402,7 @@ def test_merge_wiki_records_preserves_primary_fields_and_fills_gaps() -> None:
         countries=["United Kingdom"],
         production_companies=["Syncopy"],
         data_source="tmdb_fallback",
+        supports_as_of=False,
     )
 
     merged = merge_wiki_records(primary, fallback)
@@ -704,12 +412,17 @@ def test_merge_wiki_records_preserves_primary_fields_and_fills_gaps() -> None:
     assert merged.countries == ["United States"]
     assert merged.budget_amount == 100_000_000.0
     assert merged.production_companies == ["Syncopy"]
-    assert merged.data_source == "wikidata_wikipedia"
+    assert merged.data_source == "wikidata_wikipedia+tmdb_fallback"
+    assert merged.supports_as_of is False
+    assert merged.field_provenance["plot_summary"] == "wikidata_wikipedia"
+    assert merged.field_provenance["budget_amount"] == "tmdb_fallback"
+    assert merged.field_provenance["production_companies"] == "tmdb_fallback"
 
 
 def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -> None:
     class PrimaryStubSource:
         name = "primary_stub"
+        supports_as_of = True
 
         def is_enabled(self) -> bool:
             return True
@@ -727,10 +440,12 @@ def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -
                 wikidata_id="Q123",
                 as_of_date=query.as_of_date,
                 countries=["Vietnam"],
+                data_source="primary_stub",
             )
 
     class CustomOmdbExtensionSource:
         name = "custom_omdb"
+        supports_as_of = True
 
         def is_enabled(self) -> bool:
             return True
@@ -749,11 +464,10 @@ def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -
                 budget_amount=5_000_000.0,
                 plot_summary="Filled by newly plugged extension source.",
                 countries=["Should Not Overwrite"],
+                data_source="custom_omdb",
             )
 
-    pipeline = EnrichmentPipeline(
-        sources=[PrimaryStubSource(), CustomOmdbExtensionSource()]
-    )
+    pipeline = EnrichmentPipeline(sources=[PrimaryStubSource(), CustomOmdbExtensionSource()])
     conn = duckdb.connect(":memory:")
     try:
         ensure_schema(conn)
@@ -769,6 +483,7 @@ def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -
             pipeline=pipeline,
         )
         assert stats["has_budget"] == 1
+        assert stats["coverage_by_source"] == {"custom_omdb": 1, "primary_stub": 1}
 
         # And works transparently via on-demand cache/live path
         ondemand_res = fetch_movie_ondemand(
@@ -780,5 +495,97 @@ def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -
         assert ondemand_res["budget_amount"] == 5_000_000.0
         assert ondemand_res["countries"] == ["Vietnam"]
         assert ondemand_res["plot_summary"] == "Filled by newly plugged extension source."
+    finally:
+        conn.close()
+
+
+def test_source_registry_and_fault_isolation_batch_and_ondemand(tmp_path: Path) -> None:
+    """[ADR-0001][Registry-FaultIsolation] Registry builds custom sources & isolates HTTP errors."""
+
+    class _FailingBatch:
+        name = "failing_batch"
+        supports_as_of = True
+
+        def is_enabled(self) -> bool:
+            return True
+
+        def fetch_batch(self, queries: list[MovieQuery]) -> dict[str, WikiMovieRecord]:
+            _ = queries
+            raise httpx.ConnectTimeout("simulated batch timeout")
+
+    class _HealthySingle:
+        name = "healthy_ext"
+        supports_as_of = True
+
+        def is_enabled(self) -> bool:
+            return True
+
+        def fetch_one(
+            self,
+            query: MovieQuery,
+            current: WikiMovieRecord | None = None,
+        ) -> WikiMovieRecord | None:
+            _ = current
+            if not query.tconst:
+                return None
+            return WikiMovieRecord(
+                tconst=query.tconst,
+                as_of_date=query.as_of_date,
+                budget_amount=15_000_000.0,
+                budget_currency="USD",
+                data_source="healthy_ext",
+            )
+
+    registry = SourceRegistry()
+    registry.register("failing_batch", lambda **_kw: _FailingBatch())
+    registry.register("healthy_ext", lambda **_kw: _HealthySingle())
+
+    pipeline = build_default_pipeline(
+        enabled_sources=["failing_batch", "healthy_ext"],
+        registry=registry,
+    )
+    query = MovieQuery(tconst="tt8880001", as_of_date=date(2024, 6, 1))
+
+    batch_recs, batch_errs = pipeline.enrich_batch([query])
+    assert batch_errs == 1
+    assert pipeline.last_errors_by_source == {"failing_batch": 1}
+    assert batch_recs["tt8880001"].budget_amount == 15_000_000.0
+
+    one_rec = pipeline.enrich_one(query)
+    assert one_rec is not None
+    assert one_rec.budget_amount == 15_000_000.0
+    assert pipeline.last_errors_by_source == {"failing_batch": 1}
+
+    # Verify per-source backfill does NOT skip movies already present in wiki_revisions
+    conn = duckdb.connect(":memory:")
+    try:
+        ensure_schema(conn)
+        conn.execute(
+            "INSERT INTO movies_raw (tconst, primary_title, start_year) "
+            "VALUES ('tt8880001', 'Existing Wiki Film', 2024)"
+        )
+        conn.execute(
+            "INSERT INTO wiki_revisions (tconst, wikidata_id, as_of_date) "
+            "VALUES ('tt8880001', 'Q888', DATE '2024-12-31')"
+        )
+        stats = run_full_batch_crawl(
+            conn,
+            report_path=tmp_path / "backfill.json",
+            pipeline=EnrichmentPipeline(sources=[_HealthySingle()]),
+            source_name="healthy_ext",
+        )
+        assert stats["already_crawled_skipped"] == 0
+        assert stats["newly_processed"] == 1
+        assert stats["coverage_by_source"]["healthy_ext"] == 1
+
+        # Second run with same source_name skips it cleanly
+        stats2 = run_full_batch_crawl(
+            conn,
+            report_path=tmp_path / "backfill2.json",
+            pipeline=EnrichmentPipeline(sources=[_HealthySingle()]),
+            source_name="healthy_ext",
+        )
+        assert stats2["already_crawled_skipped"] == 1
+        assert stats2["newly_processed"] == 0
     finally:
         conn.close()

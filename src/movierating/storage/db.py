@@ -1,4 +1,4 @@
-"""Khoi tao schema 6 bang theo Raw Data Contract (Owner: TV1)."""
+"""Khoi tao schema 7 bang (6 contract goc + Bronze source_enrichment_raw theo ADR-0001) - TV1."""
 
 import json
 from collections.abc import Sequence
@@ -12,7 +12,7 @@ import duckdb
 from movierating.config import settings
 
 if TYPE_CHECKING:
-    from movierating.schemas import WikiMovieRecord
+    from movierating.schemas import SourceEnrichmentRecord, WikiMovieRecord
 
 SCHEMA_SQL_STATEMENTS: tuple[str, ...] = (
     """
@@ -68,6 +68,20 @@ SCHEMA_SQL_STATEMENTS: tuple[str, ...] = (
     );
     """,
     """
+    CREATE TABLE IF NOT EXISTS source_enrichment_raw (
+        source_name VARCHAR NOT NULL,
+        source_record_id VARCHAR NOT NULL,
+        tconst_hint VARCHAR,
+        title VARCHAR,
+        release_year INTEGER,
+        as_of_date DATE NOT NULL,
+        supports_as_of BOOLEAN NOT NULL DEFAULT FALSE,
+        payload_json VARCHAR NOT NULL,
+        fetched_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (source_name, source_record_id, as_of_date)
+    );
+    """,
+    """
     CREATE TABLE IF NOT EXISTS predictions (
         prediction_id VARCHAR PRIMARY KEY,
         tconst VARCHAR,
@@ -97,9 +111,7 @@ def _resolve_duckdb_path(db_url: str) -> str:
         db_path = url.removeprefix("duckdb://")
     elif "://" in url:
         scheme = url.split("://", 1)[0]
-        raise ValueError(
-            f"Unsupported database scheme '{scheme}' for local DuckDB backend: {url}"
-        )
+        raise ValueError(f"Unsupported database scheme '{scheme}' for local DuckDB backend: {url}")
     else:
         db_path = url
 
@@ -119,7 +131,7 @@ def get_connection(db_url: str | None = None) -> duckdb.DuckDBPyConnection:
 
 
 def init_db(db_url: str | None = None) -> None:
-    """Chay cac cau lenh CREATE TABLE IF NOT EXISTS theo Raw Data Contract."""
+    """Chay cac cau lenh CREATE TABLE IF NOT EXISTS theo Raw Data Contract + ADR-0001."""
     conn: Any = get_connection(db_url)
     try:
         for stmt in SCHEMA_SQL_STATEMENTS:
@@ -129,7 +141,7 @@ def init_db(db_url: str | None = None) -> None:
 
 
 def ensure_schema(db_conn: Any) -> None:
-    """Dam bao ca 6 bang contract da ton tai tren ket noi hien tai."""
+    """Dam bao toan bo cac bang contract da ton tai tren ket noi hien tai."""
     for stmt in SCHEMA_SQL_STATEMENTS:
         db_conn.execute(stmt)
 
@@ -181,6 +193,43 @@ def upsert_wiki_records(db_conn: Any, records: Sequence["WikiMovieRecord"]) -> i
     return len(rows)
 
 
+def upsert_source_records(db_conn: Any, records: Sequence["SourceEnrichmentRecord"]) -> int:
+    """Luu ban ghi Bronze doc lap theo (source_name, source_record_id, as_of_date) (ADR-0001)."""
+    if not records:
+        return 0
+    ensure_schema(db_conn)
+    rows = [
+        (
+            rec.source_name,
+            rec.source_record_id,
+            rec.tconst_hint,
+            rec.title,
+            rec.release_year,
+            rec.as_of_date.isoformat(),
+            bool(rec.supports_as_of),
+            json.dumps(rec.payload, ensure_ascii=False, default=str),
+        )
+        for rec in records
+    ]
+    db_conn.executemany(
+        """
+        INSERT OR REPLACE INTO source_enrichment_raw (
+            source_name,
+            source_record_id,
+            tconst_hint,
+            title,
+            release_year,
+            as_of_date,
+            supports_as_of,
+            payload_json
+        )
+        VALUES (?, ?, ?, ?, ?, CAST(? AS DATE), ?, ?)
+        """,
+        rows,
+    )
+    return len(rows)
+
+
 @dataclass(frozen=True)
 class MovieCandidate:
     """Dai dien mot phim cho crawl tu kho luu tru."""
@@ -200,9 +249,12 @@ class MovieRepository(Protocol):
         min_year: int,
         min_votes: int | None = None,
         sample_parquet: Path | None = None,
+        source_name: str | None = None,
     ) -> tuple[list[MovieCandidate], int, int]: ...
 
     def save_wiki_records(self, records: Sequence["WikiMovieRecord"]) -> int: ...
+
+    def save_source_records(self, records: Sequence["SourceEnrichmentRecord"]) -> int: ...
 
     def get_acquisition_stats(
         self,
@@ -211,6 +263,7 @@ class MovieRepository(Protocol):
         skipped_existing: int,
         newly_processed: int,
         http_errors: int,
+        errors_by_source: dict[str, int] | None = None,
     ) -> dict[str, Any]: ...
 
     def find_cached_movie(
@@ -241,7 +294,7 @@ def _parse_json_list(raw_value: str | None) -> list[str]:
 
 
 class DuckDBMovieRepository:
-    """Trien khai MovieRepository tren DuckDB theo Raw Data Contract."""
+    """Trien khai MovieRepository tren DuckDB theo Raw Data Contract + Bronze ADR-0001."""
 
     def __init__(self, db_conn: Any) -> None:
         self._conn = db_conn
@@ -249,19 +302,18 @@ class DuckDBMovieRepository:
     def ensure_ready(self) -> None:
         ensure_schema(self._conn)
 
-    def list_pending_movies(
+    def _query_candidate_rows(
         self,
         *,
         min_year: int,
-        min_votes: int | None = None,
-        sample_parquet: Path | None = None,
-    ) -> tuple[list[MovieCandidate], int, int]:
-        self.ensure_ready()
+        min_votes: int | None,
+        sample_parquet: Path | None,
+    ) -> list[tuple[Any, ...]]:
         if sample_parquet is not None:
             if not sample_parquet.is_file():
                 raise FileNotFoundError(f"Missing sample parquet file: {sample_parquet}")
             escaped_parquet = str(sample_parquet).replace("'", "''")
-            movie_rows = self._conn.execute(
+            return self._conn.execute(
                 f"""
                 SELECT tconst, start_year
                 FROM read_parquet('{escaped_parquet}')
@@ -269,33 +321,55 @@ class DuckDBMovieRepository:
                 ORDER BY COALESCE(num_votes, 0) DESC, tconst ASC
                 """
             ).fetchall()
-        else:
-            votes_filter = (
-                "AND COALESCE(r.num_votes, 0) >= ?" if min_votes is not None else ""
+
+        votes_filter = "AND COALESCE(r.num_votes, 0) >= ?" if min_votes is not None else ""
+        params: list[Any] = [min_year]
+        if min_votes is not None:
+            params.append(min_votes)
+        return self._conn.execute(
+            f"""
+            WITH latest_ratings AS (
+                SELECT tconst, MAX(num_votes) AS num_votes
+                FROM rating_snapshots
+                GROUP BY tconst
             )
-            params: list[Any] = [min_year]
-            if min_votes is not None:
-                params.append(min_votes)
-            movie_rows = self._conn.execute(
-                f"""
-                WITH latest_ratings AS (
-                    SELECT tconst, MAX(num_votes) AS num_votes
-                    FROM rating_snapshots
-                    GROUP BY tconst
-                )
-                SELECT m.tconst, m.start_year
-                FROM movies_raw AS m
-                LEFT JOIN latest_ratings AS r ON m.tconst = r.tconst
-                WHERE (m.start_year IS NULL OR m.start_year >= ?)
-                {votes_filter}
-                ORDER BY COALESCE(r.num_votes, 0) DESC, m.tconst ASC
+            SELECT m.tconst, m.start_year
+            FROM movies_raw AS m
+            LEFT JOIN latest_ratings AS r ON m.tconst = r.tconst
+            WHERE (m.start_year IS NULL OR m.start_year >= ?)
+            {votes_filter}
+            ORDER BY COALESCE(r.num_votes, 0) DESC, m.tconst ASC
+            """,
+            params,
+        ).fetchall()
+
+    def list_pending_movies(
+        self,
+        *,
+        min_year: int,
+        min_votes: int | None = None,
+        sample_parquet: Path | None = None,
+        source_name: str | None = None,
+    ) -> tuple[list[MovieCandidate], int, int]:
+        self.ensure_ready()
+        movie_rows = self._query_candidate_rows(
+            min_year=min_year,
+            min_votes=min_votes,
+            sample_parquet=sample_parquet,
+        )
+        if source_name is not None:
+            existing_rows = self._conn.execute(
+                """
+                SELECT DISTINCT tconst_hint
+                FROM source_enrichment_raw
+                WHERE source_name = ? AND tconst_hint IS NOT NULL
                 """,
-                params,
+                [source_name],
             ).fetchall()
+        else:
+            existing_rows = self._conn.execute("SELECT tconst FROM wiki_revisions").fetchall()
 
-        existing_rows = self._conn.execute("SELECT tconst FROM wiki_revisions").fetchall()
         existing_tconsts = {str(row[0]) for row in existing_rows}
-
         pending = [
             MovieCandidate(tconst=str(row[0]), start_year=row[1])
             for row in movie_rows
@@ -308,6 +382,9 @@ class DuckDBMovieRepository:
     def save_wiki_records(self, records: Sequence["WikiMovieRecord"]) -> int:
         return upsert_wiki_records(self._conn, records)
 
+    def save_source_records(self, records: Sequence["SourceEnrichmentRecord"]) -> int:
+        return upsert_source_records(self._conn, records)
+
     def get_acquisition_stats(
         self,
         *,
@@ -315,6 +392,7 @@ class DuckDBMovieRepository:
         skipped_existing: int,
         newly_processed: int,
         http_errors: int,
+        errors_by_source: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         row = self._conn.execute(
             """
@@ -332,6 +410,15 @@ class DuckDBMovieRepository:
         stored_total, found_wikidata, has_enwiki, has_revision, has_budget = (
             int(val) for val in row
         )
+        source_rows = self._conn.execute(
+            """
+            SELECT source_name, COUNT(*) AS cnt
+            FROM source_enrichment_raw
+            GROUP BY source_name
+            ORDER BY source_name ASC
+            """
+        ).fetchall()
+        coverage_by_source = {str(src): int(cnt) for src, cnt in source_rows}
         denom = max(stored_total, 1)
         return {
             "total_tconst": total_tconst,
@@ -347,6 +434,8 @@ class DuckDBMovieRepository:
             "has_budget": has_budget,
             "budget_rate": round(has_budget / denom, 4),
             "http_errors": http_errors,
+            "coverage_by_source": coverage_by_source,
+            "errors_by_source": dict(errors_by_source or {}),
         }
 
     def find_cached_movie(

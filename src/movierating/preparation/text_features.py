@@ -42,18 +42,35 @@ def _format_genres_fallback(raw_genres: Any) -> str:
 
 
 def _prepare_texts_and_char_lens(df: pd.DataFrame) -> tuple[list[str], list[int]]:
+    """Extract plot text & char length directly from target columns without row-dict copies."""
+    n_rows = len(df)
+    if n_rows == 0:
+        return [], []
+
+    plots = df["plot_summary"].tolist() if "plot_summary" in df.columns else [None] * n_rows
+    primary_titles = (
+        df["primary_title"].tolist() if "primary_title" in df.columns else [None] * n_rows
+    )
+    alt_titles = df["title"].tolist() if "title" in df.columns else [None] * n_rows
+    genres_list = df["genres"].tolist() if "genres" in df.columns else [None] * n_rows
+
     texts: list[str] = []
     char_lens: list[int] = []
-    for row in df.to_dict(orient="records"):
-        raw_plot = _clean_str(row.get("plot_summary"))
+    for raw_plot_val, raw_primary, raw_alt, raw_genres in zip(
+        plots, primary_titles, alt_titles, genres_list, strict=True
+    ):
+        raw_plot = _clean_str(raw_plot_val)
         if raw_plot:
             texts.append(raw_plot)
             char_lens.append(len(raw_plot))
             continue
 
-        title = _clean_str(row.get("primary_title")) or _clean_str(row.get("title"))
-        genres = _format_genres_fallback(row.get("genres"))
-        fallback = " - ".join(part for part in (title, genres) if part) or "unknown"
+        title = _clean_str(raw_primary) or _clean_str(raw_alt)
+        genres = _format_genres_fallback(raw_genres)
+        if title and genres:
+            fallback = f"{title} - {genres}"
+        else:
+            fallback = title or genres or "unknown"
         texts.append(fallback)
         char_lens.append(0)
     return texts, char_lens
@@ -112,94 +129,35 @@ def _build_output_df(
     return pd.DataFrame(data, index=index)
 
 
-def _clean_str(value: Any) -> str:
-    if value is None or isinstance(value, list | tuple | dict | set | np.ndarray):
-        return ""
-    if isinstance(value, str):
-        stripped = value.strip()
-        return "" if stripped == r"\N" else stripped
-    if pd.isna(value):
-        return ""
-    stripped = str(value).strip()
-    return "" if stripped == r"\N" else stripped
+def fit_plot_pca(
+    df: pd.DataFrame,
+    n_components: int = 16,
+    train_mask: pd.Series | None = None,
+    encoder: Any | None = None,
+) -> PCA:
+    """Chi fit PCA tren cac dong train (khong encode val/test) de dung trong sklearn fit()."""
+    if isinstance(n_components, bool) or not isinstance(n_components, int) or n_components <= 0:
+        raise ValueError(f"n_components must be a positive integer, got {n_components!r}")
 
+    mask = _resolve_train_mask(df, train_mask)
+    train_count = int(mask.sum())
+    if train_count < n_components:
+        raise ValueError(f"n_components={n_components} exceeds train sample count ({train_count})")
 
-def _format_genres_fallback(raw_genres: Any) -> str:
-    if isinstance(raw_genres, list | tuple):
-        parts = [_clean_str(item) for item in raw_genres]
-        return ",".join(part for part in parts if part)
-    return _clean_str(raw_genres)
-
-
-def _prepare_texts_and_char_lens(df: pd.DataFrame) -> tuple[list[str], list[int]]:
-    texts: list[str] = []
-    char_lens: list[int] = []
-    for row in df.to_dict(orient="records"):
-        raw_plot = _clean_str(row.get("plot_summary"))
-        if raw_plot:
-            texts.append(raw_plot)
-            char_lens.append(len(raw_plot))
-            continue
-
-        title = _clean_str(row.get("primary_title")) or _clean_str(row.get("title"))
-        genres = _format_genres_fallback(row.get("genres"))
-        fallback = " - ".join(part for part in (title, genres) if part) or "unknown"
-        texts.append(fallback)
-        char_lens.append(0)
-    return texts, char_lens
-
-
-def _resolve_train_mask(df: pd.DataFrame, train_mask: pd.Series | None) -> np.ndarray:
-    if train_mask is not None:
-        if len(train_mask) != len(df):
-            raise ValueError(
-                f"train_mask length ({len(train_mask)}) must match df length ({len(df)})"
-            )
-        mask = train_mask.fillna(False).to_numpy(dtype=bool)
-    elif "split" in df.columns:
-        mask = (
-            df["split"]
-            .astype("string")
-            .str.strip()
-            .str.lower()
-            .eq("train")
-            .fillna(False)
-            .to_numpy(dtype=bool)
-        )
-    elif "release_year" in df.columns or "start_year" in df.columns:
-        year_col = "release_year" if "release_year" in df.columns else "start_year"
-        years = pd.to_numeric(df[year_col], errors="coerce").to_numpy(dtype=float)
-        mask = np.isfinite(years) & (years <= TRAIN_MAX_YEAR)
-    else:
+    train_texts, _ = _prepare_texts_and_char_lens(df.loc[mask])
+    train_embeddings = _encode_texts(train_texts, encoder)
+    if train_embeddings.shape[1] < n_components:
         raise ValueError(
-            "train_mask is required when df has neither 'split' nor 'release_year'/'start_year'"
+            f"n_components={n_components} exceeds embedding dimension ({train_embeddings.shape[1]})"
         )
 
-    if not mask.any():
-        raise ValueError("train_mask selects 0 train rows; cannot fit PCA")
-    return mask
-
-
-def _encode_texts(texts: list[str], encoder: Any | None) -> np.ndarray:
-    active_encoder = encoder if encoder is not None else get_embedding_encoder()
-    raw = active_encoder.encode(texts, show_progress_bar=False)
-    arr = np.asarray(raw, dtype=np.float64)
-    if arr.ndim != 2 or arr.shape[0] != len(texts):
-        raise ValueError(f"Expected 2D embeddings with {len(texts)} rows, got shape {arr.shape!r}")
-    if not np.isfinite(arr).all():
-        raise ValueError("Encoder produced non-finite (NaN/Inf) embedding values")
-    return arr
-
-
-def _build_output_df(
-    char_lens: list[int],
-    reduced: np.ndarray,
-    index: pd.Index,
-) -> pd.DataFrame:
-    data: dict[str, Any] = {"plot_char_len": np.asarray(char_lens, dtype=np.int64)}
-    for idx in range(reduced.shape[1]):
-        data[f"plot_emb_{idx}"] = reduced[:, idx].astype(np.float64)
-    return pd.DataFrame(data, index=index)
+    pca = PCA(
+        n_components=n_components,
+        svd_solver="full",
+        random_state=PCA_RANDOM_STATE,
+    )
+    pca.fit(train_embeddings)
+    return pca
 
 
 def build_plot_embeddings(
@@ -212,10 +170,6 @@ def build_plot_embeddings(
     if isinstance(n_components, bool) or not isinstance(n_components, int) or n_components <= 0:
         raise ValueError(f"n_components must be a positive integer, got {n_components!r}")
 
-    mask = _resolve_train_mask(df, train_mask)
-    train_count = int(mask.sum())
-    if train_count < n_components:
-        raise ValueError(f"n_components={n_components} exceeds train sample count ({train_count})")
     mask = _resolve_train_mask(df, train_mask)
     train_count = int(mask.sum())
     if train_count < n_components:

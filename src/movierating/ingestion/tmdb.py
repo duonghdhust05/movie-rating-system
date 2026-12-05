@@ -112,6 +112,7 @@ def fetch_tmdb_fallback(
             production_companies=companies,
             plot_summary=plot_summary,
             data_source="tmdb_fallback",
+            supports_as_of=False,
         )
 
     if client is not None:

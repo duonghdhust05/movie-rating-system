@@ -150,6 +150,8 @@ def fetch_movie_ondemand(
                 f"Movie not found for imdb_id={imdb_id!r}, title={title!r}"
             )
 
+        if active_pipeline.last_source_records and hasattr(repo, "save_source_records"):
+            repo.save_source_records(active_pipeline.last_source_records)
         repo.save_wiki_records([record])
         movie_meta = repo.get_movie_metadata(record.tconst)
         return _record_to_contract_dict(

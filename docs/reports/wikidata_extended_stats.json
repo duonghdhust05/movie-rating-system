@@ -1,0 +1,16 @@
+{
+  "source_name": "wikidata_extended",
+  "supports_as_of": true,
+  "total_candidates": 54456,
+  "already_crawled_skipped": 5523,
+  "newly_processed": 7000,
+  "stored_total": 12523,
+  "found_wikidata_rate": 0.7184,
+  "has_pub_date_p577_rate": 0.5744,
+  "has_language_p364_rate": 0.5234,
+  "has_distributor_p750_rate": 0.2302,
+  "has_franchise_p179_rate": 0.0232,
+  "has_budget_p2130_rate": 0.0558,
+  "has_country_p495_rate": 0.7093,
+  "http_errors": 0
+}

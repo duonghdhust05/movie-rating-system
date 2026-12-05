@@ -1,4 +1,4 @@
-"""Tinh dac trung lich su dao dien va dien vien as-of t0 (chong Data Leakage) (Owner: TV2)."""
+"""Tinh dac trung lich su dao dien va dien vien as-of t0 (vectorized, chong Data Leakage) - TV2."""
 
 from collections.abc import Sequence
 from datetime import date, datetime
@@ -65,94 +65,106 @@ def _clean_str(value: Any) -> str | None:
     return stripped or None
 
 
-def _parse_finite_float(value: Any) -> float | None:
-    if (
-        value is None
-        or isinstance(value, bool)
-        or isinstance(value, list | tuple | dict | set | np.ndarray)
-    ):
-        return None
-    if isinstance(value, int | float | np.integer | np.floating):
-        num = float(value)
-    elif isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return None
-        try:
-            num = float(stripped)
-        except ValueError:
-            return None
+def _clean_id_series(series: pd.Series) -> pd.Series:
+    """Vectorized clean for identifier columns (tconst / nconst), rejecting containers."""
+    if pd.api.types.is_string_dtype(series):
+        cleaned = series.astype("string").str.strip()
+        return cleaned.mask(cleaned == "", pd.NA)
+    values = [_clean_str(v) for v in series.tolist()]
+    return pd.Series(values, index=series.index, dtype="string")
+
+
+def _to_finite_float_array(series: pd.Series) -> np.ndarray:
+    """Vectorized float64 conversion rejecting bools, containers, and NaN/Inf."""
+    if pd.api.types.is_bool_dtype(series):
+        return np.full(len(series), np.nan, dtype=np.float64)
+    if pd.api.types.is_numeric_dtype(series):
+        arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
     else:
-        return None
-    return num if np.isfinite(num) else None
+        sanitized = [
+            None if isinstance(v, bool | list | tuple | dict | set | np.ndarray) else v
+            for v in series.tolist()
+        ]
+        arr = pd.to_numeric(pd.Series(sanitized), errors="coerce").to_numpy(
+            dtype=np.float64, na_value=np.nan
+        )
+    return np.where(np.isfinite(arr), arr, np.nan)
 
 
-def _parse_int_year(value: Any) -> int | None:
-    num = _parse_finite_float(value)
-    if num is None:
-        return None
-    year = round(num)
-    if _MIN_VALID_YEAR <= year <= _MAX_VALID_YEAR:
-        return int(year)
-    return None
+def _parse_year_array(series: pd.Series) -> np.ndarray:
+    """Return float64 array of valid integer years in [1800, 2100] (NaN otherwise)."""
+    arr = _to_finite_float_array(series)
+    valid = np.isfinite(arr)
+    rounded = np.full(len(arr), np.nan, dtype=np.float64)
+    if valid.any():
+        r = np.rint(arr[valid])
+        in_range = (r >= _MIN_VALID_YEAR) & (r <= _MAX_VALID_YEAR)
+        valid_idx = np.flatnonzero(valid)[in_range]
+        rounded[valid_idx] = r[in_range]
+    return rounded
 
 
-def _parse_date(value: Any) -> date | None:
-    if (
-        value is None
-        or isinstance(value, bool)
-        or isinstance(value, list | tuple | dict | set | np.ndarray)
-    ):
-        return None
-    if isinstance(value, pd.Timestamp):
-        return None if pd.isna(value) else value.date()
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        stripped = value.strip()
-        if len(stripped) >= 10:
-            try:
-                return date.fromisoformat(stripped[:10])
-            except ValueError:
-                return None
-    return None
+def _date_series_to_yyyymmdd(series: pd.Series) -> np.ndarray:
+    """Convert a Series of dates/datetimes/ISO strings into float64 YYYYMMDD keys (NaN on bad)."""
+    if pd.api.types.is_datetime64_any_dtype(series):
+        dt = series
+    else:
+        raw_vals = series.tolist()
+        cleaned_vals: list[Any] = []
+        for val in raw_vals:
+            if val is None or isinstance(val, bool | list | tuple | dict | set | np.ndarray):
+                cleaned_vals.append(None)
+            elif isinstance(val, pd.Timestamp):
+                cleaned_vals.append(None if pd.isna(val) else val.date())
+            elif isinstance(val, datetime):
+                cleaned_vals.append(val.date())
+            elif isinstance(val, date):
+                cleaned_vals.append(val)
+            elif isinstance(val, str):
+                s = val.strip()
+                cleaned_vals.append(s[:10] if len(s) >= 10 else None)
+            else:
+                cleaned_vals.append(None)
+        dt = pd.to_datetime(pd.Series(cleaned_vals), format="%Y-%m-%d", errors="coerce")
+
+    out = np.full(len(series), np.nan, dtype=np.float64)
+    valid = dt.notna().to_numpy()
+    if valid.any():
+        dt_valid = dt.loc[valid]
+        out[valid] = (
+            dt_valid.dt.year.to_numpy(dtype=np.float64) * 10_000.0
+            + dt_valid.dt.month.to_numpy(dtype=np.float64) * 100.0
+            + dt_valid.dt.day.to_numpy(dtype=np.float64)
+        )
+    return out
 
 
-def _parse_ordering(value: Any) -> int:
-    num = _parse_finite_float(value)
-    if num is None:
-        return _DEFAULT_ORDERING
-    return int(round(num))
+def _extract_time_key_array(df: pd.DataFrame, *, use_date_mode: bool) -> np.ndarray:
+    """Build sortable numeric time keys: YYYYMMDD in date mode, YYYY in year mode."""
+    n = len(df)
+    if not use_date_mode:
+        if "start_year" not in df.columns:
+            return np.full(n, np.nan, dtype=np.float64)
+        return _parse_year_array(df["start_year"])
 
+    time_keys = np.full(n, np.nan, dtype=np.float64)
+    for col in ("as_of_date", "release_date"):
+        if col not in df.columns:
+            continue
+        missing = np.isnan(time_keys)
+        if not missing.any():
+            break
+        parsed = _date_series_to_yyyymmdd(df[col])
+        time_keys = np.where(missing, parsed, time_keys)
 
-def _extract_time_key(row: dict[str, Any], *, use_date_mode: bool) -> date | int | None:
-    if use_date_mode:
-        for col in ("as_of_date", "release_date"):
-            parsed = _parse_date(row.get(col))
-            if parsed is not None:
-                return parsed
-        year = _parse_int_year(row.get("start_year"))
-        # Fail-closed fallback within date mode: end of year prevents same-year leakage.
-        return date(year, 12, 31) if year is not None else None
-    return _parse_int_year(row.get("start_year"))
+    # Fail-closed fallback within date mode: end of year (YYYY1231) prevents same-year leakage.
+    missing = np.isnan(time_keys)
+    if missing.any() and "start_year" in df.columns:
+        years = _parse_year_array(df["start_year"])
+        fallback = np.where(np.isfinite(years), years * 10_000.0 + 1231.0, np.nan)
+        time_keys = np.where(missing, fallback, time_keys)
 
-
-def _qualifying_rating(
-    row: dict[str, Any],
-    *,
-    has_votes_col: bool,
-    min_votes: int,
-) -> float | None:
-    rating = _parse_finite_float(row.get("average_rating"))
-    if rating is None or rating <= 0.0:
-        return None
-    if has_votes_col:
-        votes = _parse_finite_float(row.get("num_votes"))
-        if votes is None or votes < min_votes:
-            return None
-    return rating
+    return time_keys
 
 
 def _filter_by_category(df: pd.DataFrame, categories: frozenset[str]) -> pd.DataFrame:
@@ -162,110 +174,134 @@ def _filter_by_category(df: pd.DataFrame, categories: frozenset[str]) -> pd.Data
     return df.loc[normalized.isin(categories)]
 
 
-def _deduplicate_credit_rows(
+def _prepare_deduped_credits_frame(
     df: pd.DataFrame,
     *,
     use_date_mode: bool,
-    has_votes_col: bool,
     min_votes: int,
-) -> list[dict[str, Any]]:
-    """Deduplicate (tconst, nconst) deterministically independent of row order."""
-    deduped: dict[tuple[str, str], dict[str, Any]] = {}
-    for raw_row in df.to_dict(orient="records"):
-        tconst = _clean_str(raw_row.get("tconst"))
-        nconst = _clean_str(raw_row.get("nconst"))
-        if tconst is None or nconst is None:
-            continue
+) -> pd.DataFrame:
+    """Vectorized clean, qualifying-rating mask, and order-independent (tconst, nconst) dedup."""
+    tconst_s = _clean_id_series(df["tconst"])
+    nconst_s = _clean_id_series(df["nconst"])
+    valid_ids = tconst_s.notna() & nconst_s.notna()
+    if not valid_ids.any():
+        return pd.DataFrame(columns=["tconst", "nconst", "ordering", "time_key", "qual_rating"])
 
-        time_key = _extract_time_key(raw_row, use_date_mode=use_date_mode)
-        qual_rating = _qualifying_rating(
-            raw_row,
-            has_votes_col=has_votes_col,
-            min_votes=min_votes,
+    sub = df.loc[valid_ids]
+    n = len(sub)
+
+    if "ordering" in sub.columns:
+        ord_float = _to_finite_float_array(sub["ordering"])
+        ordering = np.where(np.isfinite(ord_float), np.rint(ord_float), _DEFAULT_ORDERING).astype(
+            np.int64
         )
-        ordering = _parse_ordering(raw_row.get("ordering"))
-        normalized_row = {
-            "tconst": tconst,
-            "nconst": nconst,
+    else:
+        ordering = np.full(n, _DEFAULT_ORDERING, dtype=np.int64)
+
+    time_key = _extract_time_key_array(sub, use_date_mode=use_date_mode)
+
+    if "average_rating" in sub.columns:
+        ratings = _to_finite_float_array(sub["average_rating"])
+        qual_mask = np.isfinite(ratings) & (ratings > 0.0)
+        if "num_votes" in sub.columns:
+            votes = _to_finite_float_array(sub["num_votes"])
+            qual_mask &= np.isfinite(votes) & (votes >= float(min_votes))
+        qual_rating = np.where(qual_mask, ratings, np.nan)
+    else:
+        qual_rating = np.full(n, np.nan, dtype=np.float64)
+
+    work = pd.DataFrame(
+        {
+            "tconst": tconst_s.loc[valid_ids].to_numpy(dtype=object),
+            "nconst": nconst_s.loc[valid_ids].to_numpy(dtype=object),
             "ordering": ordering,
             "time_key": time_key,
             "qual_rating": qual_rating,
+            "_has_rating": np.where(np.isfinite(qual_rating), 0, 1).astype(np.int8),
+            "_has_time": np.where(np.isfinite(time_key), 0, 1).astype(np.int8),
         }
-
-        pair = (tconst, nconst)
-        existing = deduped.get(pair)
-        if existing is None or _credit_priority(normalized_row) < _credit_priority(existing):
-            deduped[pair] = normalized_row
-
-    return list(deduped.values())
-
-
-def _credit_priority(row: dict[str, Any]) -> tuple[int, int, int]:
-    has_rating = 0 if row["qual_rating"] is not None else 1
-    has_time = 0 if row["time_key"] is not None else 1
-    return (row["ordering"], has_rating, has_time)
+    )
+    deduped = (
+        work.sort_values(
+            ["tconst", "nconst", "ordering", "_has_rating", "_has_time"],
+            kind="mergesort",
+        )
+        .drop_duplicates(subset=["tconst", "nconst"], keep="first")
+        .drop(columns=["_has_rating", "_has_time"])
+        .reset_index(drop=True)
+    )
+    return deduped
 
 
-def _compute_person_movie_stats(
-    rows: list[dict[str, Any]],
-) -> dict[tuple[str, str], tuple[int, float | None]]:
-    """Compute strictly-prior (prev_count, prev_avg_rating) via Emit-First Prefix Sum."""
-    by_person: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_person.setdefault(row["nconst"], []).append(row)
+def _attach_strictly_prior_person_stats(deduped: pd.DataFrame) -> pd.DataFrame:
+    """Vectorized Emit-First Prefix Sum per (nconst, time_key): strictly prior movies only."""
+    if deduped.empty:
+        return deduped.assign(
+            prev_count=pd.Series(dtype="int64"),
+            prev_avg=pd.Series(dtype="float64"),
+        )
 
-    stats: dict[tuple[str, str], tuple[int, float | None]] = {}
-    for nconst, person_rows in by_person.items():
-        buckets: dict[Any, list[dict[str, Any]]] = {}
-        for row in person_rows:
-            time_key = row["time_key"]
-            if time_key is None:
-                stats[(row["tconst"], nconst)] = (0, None)
-            else:
-                buckets.setdefault(time_key, []).append(row)
+    out = deduped.copy()
+    has_time = out["time_key"].notna()
+    if not has_time.any():
+        out["prev_count"] = np.int64(0)
+        out["prev_avg"] = np.nan
+        return out
 
-        running_count = 0
-        running_rating_sum = 0.0
-        for time_key in sorted(buckets):
-            bucket = buckets[time_key]
-            # Emit BEFORE accumulating so same-time films never leak into each other.
-            prev_avg = running_rating_sum / running_count if running_count > 0 else None
-            for row in bucket:
-                stats[(row["tconst"], nconst)] = (running_count, prev_avg)
+    timed = out.loc[has_time, ["nconst", "time_key", "qual_rating"]].copy()
+    timed["_is_qual"] = timed["qual_rating"].notna().astype(np.int64)
+    timed["_qual_val"] = timed["qual_rating"].fillna(0.0)
 
-            for row in bucket:
-                qual_rating = row["qual_rating"]
-                if qual_rating is not None:
-                    running_count += 1
-                    running_rating_sum += qual_rating
+    # Aggregate same-time-key bucket first so same-time films NEVER leak into each other.
+    buckets = timed.groupby(["nconst", "time_key"], sort=True, as_index=False).agg(
+        b_cnt=("_is_qual", "sum"), b_sum=("_qual_val", "sum")
+    )
+    grouped_person = buckets.groupby("nconst", sort=False)
+    buckets["prev_count"] = grouped_person["b_cnt"].cumsum() - buckets["b_cnt"]
+    prev_sum = grouped_person["b_sum"].cumsum() - buckets["b_sum"]
+    prev_cnt_arr = buckets["prev_count"].to_numpy(dtype=np.float64)
+    prev_sum_arr = prev_sum.to_numpy(dtype=np.float64)
+    buckets["prev_avg"] = np.where(
+        prev_cnt_arr > 0.0,
+        np.divide(
+            prev_sum_arr,
+            prev_cnt_arr,
+            out=np.full_like(prev_sum_arr, np.nan),
+            where=prev_cnt_arr > 0.0,
+        ),
+        np.nan,
+    )
 
-    return stats
+    merged = out.merge(
+        buckets[["nconst", "time_key", "prev_count", "prev_avg"]],
+        on=["nconst", "time_key"],
+        how="left",
+    )
+    merged["prev_count"] = merged["prev_count"].fillna(0).astype("int64")
+    merged["prev_avg"] = merged["prev_avg"].astype("float64")
+    return merged
 
 
-def _aggregate_role_stats(
-    person_stats: Sequence[tuple[int, float | None]],
-) -> tuple[int, float | None, int]:
-    total_count = sum(count for count, _avg in person_stats)
-    valid_avgs = [avg for _count, avg in person_stats if avg is not None]
-    avg_rating = float(sum(valid_avgs) / len(valid_avgs)) if valid_avgs else None
-    is_debut = 1 if total_count == 0 else 0
-    return total_count, avg_rating, is_debut
-
-
-def _format_history_output(
-    rows: list[dict[str, Any]],
+def _aggregate_movie_role_frame(
+    frame: pd.DataFrame,
     columns: tuple[str, ...],
     count_col: str,
     avg_col: str,
     debut_col: str,
 ) -> pd.DataFrame:
-    if not rows:
+    if frame.empty:
         return pd.DataFrame(columns=list(columns))
-    out = pd.DataFrame(rows, columns=list(columns))
-    out[count_col] = out[count_col].astype("int64")
-    out[avg_col] = pd.to_numeric(out[avg_col], errors="coerce").astype("float64")
-    out[debut_col] = out[debut_col].astype("int64")
-    return out
+
+    agg = frame.groupby("tconst", sort=True, as_index=False).agg(
+        **{
+            count_col: ("prev_count", "sum"),
+            avg_col: ("prev_avg", "mean"),
+        }
+    )
+    agg[count_col] = agg[count_col].astype("int64")
+    agg[avg_col] = pd.to_numeric(agg[avg_col], errors="coerce").astype("float64")
+    agg[debut_col] = (agg[count_col] == 0).astype("int64")
+    return agg[list(columns)]
 
 
 def compute_director_history_asof(
@@ -284,34 +320,14 @@ def compute_director_history_asof(
         return pd.DataFrame(columns=list(DIRECTOR_OUTPUT_COLUMNS))
 
     use_date_mode = "as_of_date" in filtered.columns or "release_date" in filtered.columns
-    has_votes_col = "num_votes" in filtered.columns
-    deduped_rows = _deduplicate_credit_rows(
+    deduped = _prepare_deduped_credits_frame(
         filtered,
         use_date_mode=use_date_mode,
-        has_votes_col=has_votes_col,
         min_votes=min_votes,
     )
-    pair_stats = _compute_person_movie_stats(deduped_rows)
-
-    by_movie: dict[str, list[dict[str, Any]]] = {}
-    for row in deduped_rows:
-        by_movie.setdefault(row["tconst"], []).append(row)
-
-    output_rows: list[dict[str, Any]] = []
-    for tconst in sorted(by_movie):
-        movie_stats = [pair_stats[(tconst, row["nconst"])] for row in by_movie[tconst]]
-        total_count, avg_rating, is_debut = _aggregate_role_stats(movie_stats)
-        output_rows.append(
-            {
-                "tconst": tconst,
-                "director_prev_movies_count": total_count,
-                "director_prev_avg_rating": avg_rating,
-                "is_debut_director": is_debut,
-            }
-        )
-
-    return _format_history_output(
-        output_rows,
+    with_stats = _attach_strictly_prior_person_stats(deduped)
+    return _aggregate_movie_role_frame(
+        with_stats,
         DIRECTOR_OUTPUT_COLUMNS,
         "director_prev_movies_count",
         "director_prev_avg_rating",
@@ -333,39 +349,23 @@ def compute_cast_history_asof(
         return pd.DataFrame(columns=list(CAST_OUTPUT_COLUMNS))
 
     use_date_mode = "as_of_date" in filtered.columns or "release_date" in filtered.columns
-    has_votes_col = "num_votes" in filtered.columns
-    deduped_rows = _deduplicate_credit_rows(
+    deduped = _prepare_deduped_credits_frame(
         filtered,
         use_date_mode=use_date_mode,
-        has_votes_col=has_votes_col,
         min_votes=min_votes,
     )
     # Compute full career stats BEFORE slicing top_k billing order.
-    pair_stats = _compute_person_movie_stats(deduped_rows)
+    with_stats = _attach_strictly_prior_person_stats(deduped)
+    if with_stats.empty:
+        return pd.DataFrame(columns=list(CAST_OUTPUT_COLUMNS))
 
-    by_movie: dict[str, list[dict[str, Any]]] = {}
-    for row in deduped_rows:
-        by_movie.setdefault(row["tconst"], []).append(row)
-
-    output_rows: list[dict[str, Any]] = []
-    for tconst in sorted(by_movie):
-        top_cast = sorted(
-            by_movie[tconst],
-            key=lambda r: (r["ordering"], r["nconst"]),
-        )[:valid_top_k]
-        movie_stats = [pair_stats[(tconst, row["nconst"])] for row in top_cast]
-        total_count, avg_rating, is_debut = _aggregate_role_stats(movie_stats)
-        output_rows.append(
-            {
-                "tconst": tconst,
-                "cast_top3_prev_movies_sum": total_count,
-                "cast_top3_prev_avg_rating": avg_rating,
-                "is_debut_cast": is_debut,
-            }
-        )
-
-    return _format_history_output(
-        output_rows,
+    top_cast = (
+        with_stats.sort_values(["tconst", "ordering", "nconst"], kind="mergesort")
+        .groupby("tconst", sort=False)
+        .head(valid_top_k)
+    )
+    return _aggregate_movie_role_frame(
+        top_cast,
         CAST_OUTPUT_COLUMNS,
         "cast_top3_prev_movies_sum",
         "cast_top3_prev_avg_rating",
@@ -405,36 +405,33 @@ def _lookup_role_stats(
 
     has_date_cols = "as_of_date" in role_df.columns or "release_date" in role_df.columns
     use_date_mode = isinstance(as_of, date) or has_date_cols
-    cutoff: date | int = (
-        as_of if isinstance(as_of, date) else date(as_of, 1, 1) if use_date_mode else as_of
-    )
+    if use_date_mode:
+        cutoff_date = as_of if isinstance(as_of, date) else date(as_of, 1, 1)
+        cutoff_key = float(cutoff_date.year * 10_000 + cutoff_date.month * 100 + cutoff_date.day)
+    else:
+        cutoff_key = float(as_of)
 
-    has_votes_col = "num_votes" in role_df.columns
-    deduped_rows = _deduplicate_credit_rows(
+    deduped = _prepare_deduped_credits_frame(
         role_df,
         use_date_mode=use_date_mode,
-        has_votes_col=has_votes_col,
         min_votes=min_votes,
     )
+    if deduped.empty:
+        return 0, None, 1
 
-    per_person_ratings: dict[str, list[float]] = {nc: [] for nc in target_nconsts}
-    for row in deduped_rows:
-        time_key = row["time_key"]
-        qual_rating = row["qual_rating"]
-        if time_key is None or qual_rating is None:
-            continue
-        if time_key < cutoff:
-            per_person_ratings[row["nconst"]].append(qual_rating)
+    prior = deduped.loc[
+        deduped["time_key"].notna()
+        & deduped["qual_rating"].notna()
+        & (deduped["time_key"] < cutoff_key)
+    ]
+    if prior.empty:
+        return 0, None, 1
 
-    person_stats: list[tuple[int, float | None]] = []
-    for nc in target_nconsts:
-        ratings = per_person_ratings[nc]
-        if ratings:
-            person_stats.append((len(ratings), sum(ratings) / len(ratings)))
-        else:
-            person_stats.append((0, None))
-
-    return _aggregate_role_stats(person_stats)
+    per_person = prior.groupby("nconst", sort=False)["qual_rating"].agg(["count", "mean"])
+    total_count = int(per_person["count"].sum())
+    avg_rating = float(per_person["mean"].mean()) if len(per_person) > 0 else None
+    is_debut = 1 if total_count == 0 else 0
+    return total_count, avg_rating, is_debut
 
 
 def lookup_people_history_asof(
