@@ -2,8 +2,10 @@
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import duckdb
 
@@ -177,3 +179,273 @@ def upsert_wiki_records(db_conn: Any, records: Sequence["WikiMovieRecord"]) -> i
         rows,
     )
     return len(rows)
+
+
+@dataclass(frozen=True)
+class MovieCandidate:
+    """Dai dien mot phim cho crawl tu kho luu tru."""
+
+    tconst: str
+    start_year: int | None = None
+
+
+class MovieRepository(Protocol):
+    """Abstraction cho tang luu tru du lieu phim (DIP)."""
+
+    def ensure_ready(self) -> None: ...
+
+    def list_pending_movies(
+        self,
+        *,
+        min_year: int,
+        min_votes: int | None = None,
+        sample_parquet: Path | None = None,
+    ) -> tuple[list[MovieCandidate], int, int]: ...
+
+    def save_wiki_records(self, records: Sequence["WikiMovieRecord"]) -> int: ...
+
+    def get_acquisition_stats(
+        self,
+        *,
+        total_tconst: int,
+        skipped_existing: int,
+        newly_processed: int,
+        http_errors: int,
+    ) -> dict[str, Any]: ...
+
+    def find_cached_movie(
+        self,
+        *,
+        imdb_id: str | None,
+        title: str | None,
+        release_year: int | None,
+        as_of_date: date | None,
+    ) -> dict[str, Any] | None: ...
+
+    def get_movie_metadata(
+        self,
+        tconst: str,
+    ) -> tuple[str | None, int | None, int | None, str | None] | None: ...
+
+
+def _parse_json_list(raw_value: str | None) -> list[str]:
+    if not raw_value:
+        return []
+    try:
+        parsed = json.loads(raw_value)
+        if isinstance(parsed, list):
+            return [str(item) for item in parsed if item]
+    except json.JSONDecodeError:
+        pass
+    return [part.strip() for part in raw_value.split(",") if part.strip()]
+
+
+class DuckDBMovieRepository:
+    """Trien khai MovieRepository tren DuckDB theo Raw Data Contract."""
+
+    def __init__(self, db_conn: Any) -> None:
+        self._conn = db_conn
+
+    def ensure_ready(self) -> None:
+        ensure_schema(self._conn)
+
+    def list_pending_movies(
+        self,
+        *,
+        min_year: int,
+        min_votes: int | None = None,
+        sample_parquet: Path | None = None,
+    ) -> tuple[list[MovieCandidate], int, int]:
+        self.ensure_ready()
+        if sample_parquet is not None:
+            if not sample_parquet.is_file():
+                raise FileNotFoundError(f"Missing sample parquet file: {sample_parquet}")
+            escaped_parquet = str(sample_parquet).replace("'", "''")
+            movie_rows = self._conn.execute(
+                f"""
+                SELECT tconst, start_year
+                FROM read_parquet('{escaped_parquet}')
+                WHERE tconst IS NOT NULL
+                ORDER BY COALESCE(num_votes, 0) DESC, tconst ASC
+                """
+            ).fetchall()
+        else:
+            votes_filter = (
+                "AND COALESCE(r.num_votes, 0) >= ?" if min_votes is not None else ""
+            )
+            params: list[Any] = [min_year]
+            if min_votes is not None:
+                params.append(min_votes)
+            movie_rows = self._conn.execute(
+                f"""
+                WITH latest_ratings AS (
+                    SELECT tconst, MAX(num_votes) AS num_votes
+                    FROM rating_snapshots
+                    GROUP BY tconst
+                )
+                SELECT m.tconst, m.start_year
+                FROM movies_raw AS m
+                LEFT JOIN latest_ratings AS r ON m.tconst = r.tconst
+                WHERE (m.start_year IS NULL OR m.start_year >= ?)
+                {votes_filter}
+                ORDER BY COALESCE(r.num_votes, 0) DESC, m.tconst ASC
+                """,
+                params,
+            ).fetchall()
+
+        existing_rows = self._conn.execute("SELECT tconst FROM wiki_revisions").fetchall()
+        existing_tconsts = {str(row[0]) for row in existing_rows}
+
+        pending = [
+            MovieCandidate(tconst=str(row[0]), start_year=row[1])
+            for row in movie_rows
+            if str(row[0]) not in existing_tconsts
+        ]
+        total_count = len(movie_rows)
+        skipped_existing = total_count - len(pending)
+        return pending, total_count, skipped_existing
+
+    def save_wiki_records(self, records: Sequence["WikiMovieRecord"]) -> int:
+        return upsert_wiki_records(self._conn, records)
+
+    def get_acquisition_stats(
+        self,
+        *,
+        total_tconst: int,
+        skipped_existing: int,
+        newly_processed: int,
+        http_errors: int,
+    ) -> dict[str, Any]:
+        row = self._conn.execute(
+            """
+            SELECT
+                COUNT(*) AS stored_total,
+                COUNT(*) FILTER (WHERE wikidata_id IS NOT NULL) AS found_wikidata,
+                COUNT(*) FILTER (WHERE enwiki_title IS NOT NULL) AS has_enwiki,
+                COUNT(*) FILTER (WHERE rev_id IS NOT NULL) AS has_revision,
+                COUNT(*) FILTER (
+                    WHERE budget_amount IS NOT NULL OR budget_raw IS NOT NULL
+                ) AS has_budget
+            FROM wiki_revisions
+            """
+        ).fetchone()
+        stored_total, found_wikidata, has_enwiki, has_revision, has_budget = (
+            int(val) for val in row
+        )
+        denom = max(stored_total, 1)
+        return {
+            "total_tconst": total_tconst,
+            "already_crawled_skipped": skipped_existing,
+            "newly_processed": newly_processed,
+            "stored_wiki_revisions": stored_total,
+            "found_on_wikidata": found_wikidata,
+            "wikidata_rate": round(found_wikidata / denom, 4),
+            "has_enwiki_title": has_enwiki,
+            "enwiki_rate": round(has_enwiki / denom, 4),
+            "has_pre_release_revision": has_revision,
+            "pre_release_revision_rate": round(has_revision / denom, 4),
+            "has_budget": has_budget,
+            "budget_rate": round(has_budget / denom, 4),
+            "http_errors": http_errors,
+        }
+
+    def find_cached_movie(
+        self,
+        *,
+        imdb_id: str | None,
+        title: str | None,
+        release_year: int | None,
+        as_of_date: date | None,
+    ) -> dict[str, Any] | None:
+        self.ensure_ready()
+        params: list[Any] = []
+        if imdb_id:
+            where_clause = "w.tconst = ?"
+            params.append(imdb_id)
+        elif title:
+            if release_year is not None:
+                where_clause = "LOWER(m.primary_title) = LOWER(?) AND m.start_year = ?"
+                params.extend([title.strip(), release_year])
+            else:
+                where_clause = "LOWER(m.primary_title) = LOWER(?)"
+                params.append(title.strip())
+        else:
+            return None
+
+        row = self._conn.execute(
+            f"""
+            SELECT
+                w.tconst,
+                m.primary_title,
+                m.start_year,
+                m.runtime_minutes,
+                m.genres,
+                w.wikidata_id,
+                w.enwiki_title,
+                w.as_of_date,
+                w.rev_id,
+                w.budget_raw,
+                w.budget_amount,
+                w.budget_currency,
+                w.countries,
+                w.production_companies,
+                w.plot_summary,
+                w.infobox_json,
+                w.data_source
+            FROM wiki_revisions AS w
+            LEFT JOIN movies_raw AS m ON w.tconst = m.tconst
+            WHERE {where_clause}
+            LIMIT 1
+            """,
+            params,
+        ).fetchone()
+        if row is None:
+            return None
+
+        stored_as_of = row[7]
+        if (
+            as_of_date is not None
+            and stored_as_of is not None
+            and str(stored_as_of) != as_of_date.isoformat()
+        ):
+            return None
+        if row[5] is None and row[6] is None:
+            return None
+
+        return {
+            "tconst": row[0],
+            "title": row[1] or title or row[6],
+            "release_year": row[2] if row[2] is not None else release_year,
+            "runtime_minutes": row[3],
+            "genres": row[4],
+            "wikidata_id": row[5],
+            "enwiki_title": row[6],
+            "as_of_date": stored_as_of,
+            "rev_id": row[8],
+            "budget_raw": row[9],
+            "budget_amount": row[10],
+            "budget_currency": row[11],
+            "countries": _parse_json_list(row[12]),
+            "production_companies": _parse_json_list(row[13]),
+            "plot_summary": row[14],
+            "infobox_json": row[15],
+            "data_source": row[16] or "db_cache",
+            "from_cache": True,
+        }
+
+    def get_movie_metadata(
+        self,
+        tconst: str,
+    ) -> tuple[str | None, int | None, int | None, str | None] | None:
+        row = self._conn.execute(
+            """
+            SELECT primary_title, start_year, runtime_minutes, genres
+            FROM movies_raw
+            WHERE tconst = ?
+            LIMIT 1
+            """,
+            [tconst],
+        ).fetchone()
+        if row is None:
+            return None
+        return (row[0], row[1], row[2], row[3])
