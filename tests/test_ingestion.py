@@ -18,6 +18,11 @@ from movierating.ingestion.imdb_tsv import (
     ingest_imdb_to_db,
 )
 from movierating.ingestion.ondemand import MovieNotFoundError, fetch_movie_ondemand
+from movierating.ingestion.pipeline import (
+    EnrichmentPipeline,
+    MovieQuery,
+    merge_wiki_records,
+)
 from movierating.ingestion.snapshot_job import run_rating_snapshot_job
 from movierating.ingestion.tmdb import fetch_tmdb_fallback
 from movierating.ingestion.wikidata import build_sparql_query, fetch_wikidata_batch
@@ -669,5 +674,111 @@ def test_batch_crawl_filters_min_votes_and_orders_highest_first(tmp_path: Path) 
         assert len(queried_bodies) == 2
         assert "tt0000003" in queried_bodies[0]
         assert "tt0000002" in queried_bodies[1]
+    finally:
+        conn.close()
+
+
+def test_merge_wiki_records_preserves_primary_fields_and_fills_gaps() -> None:
+    primary = WikiMovieRecord(
+        tconst="tt15398776",
+        wikidata_id="Q108839994",
+        as_of_date=date(2023, 7, 14),
+        plot_summary="Primary as-of-t0 plot.",
+        countries=["United States"],
+    )
+    fallback = WikiMovieRecord(
+        tconst="tt15398776",
+        as_of_date=date(2026, 1, 1),
+        budget_amount=100_000_000.0,
+        budget_currency="USD",
+        plot_summary="Post-release Oscar winner plot that must NOT overwrite primary.",
+        countries=["United Kingdom"],
+        production_companies=["Syncopy"],
+        data_source="tmdb_fallback",
+    )
+
+    merged = merge_wiki_records(primary, fallback)
+    assert merged is not None
+    assert merged.as_of_date == date(2023, 7, 14)
+    assert merged.plot_summary == "Primary as-of-t0 plot."
+    assert merged.countries == ["United States"]
+    assert merged.budget_amount == 100_000_000.0
+    assert merged.production_companies == ["Syncopy"]
+    assert merged.data_source == "wikidata_wikipedia"
+
+
+def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -> None:
+    class PrimaryStubSource:
+        name = "primary_stub"
+
+        def is_enabled(self) -> bool:
+            return True
+
+        def fetch_one(
+            self,
+            query: MovieQuery,
+            current: WikiMovieRecord | None = None,
+        ) -> WikiMovieRecord | None:
+            _ = current
+            if not query.tconst:
+                return None
+            return WikiMovieRecord(
+                tconst=query.tconst,
+                wikidata_id="Q123",
+                as_of_date=query.as_of_date,
+                countries=["Vietnam"],
+            )
+
+    class CustomOmdbExtensionSource:
+        name = "custom_omdb"
+
+        def is_enabled(self) -> bool:
+            return True
+
+        def fetch_one(
+            self,
+            query: MovieQuery,
+            current: WikiMovieRecord | None = None,
+        ) -> WikiMovieRecord | None:
+            _ = current
+            if not query.tconst:
+                return None
+            return WikiMovieRecord(
+                tconst=query.tconst,
+                as_of_date=query.as_of_date,
+                budget_amount=5_000_000.0,
+                plot_summary="Filled by newly plugged extension source.",
+                countries=["Should Not Overwrite"],
+            )
+
+    pipeline = EnrichmentPipeline(
+        sources=[PrimaryStubSource(), CustomOmdbExtensionSource()]
+    )
+    conn = duckdb.connect(":memory:")
+    try:
+        ensure_schema(conn)
+        conn.execute(
+            "INSERT INTO movies_raw (tconst, primary_title, start_year) "
+            "VALUES ('tt9000001', 'Demo Movie', 2025)"
+        )
+
+        # Works transparently in batch_runner without touching batch_runner code
+        stats = run_full_batch_crawl(
+            conn,
+            report_path=tmp_path / "custom_stats.json",
+            pipeline=pipeline,
+        )
+        assert stats["has_budget"] == 1
+
+        # And works transparently via on-demand cache/live path
+        ondemand_res = fetch_movie_ondemand(
+            imdb_id="tt9000001",
+            as_of_date=date(2025, 12, 31),
+            db_conn=conn,
+            pipeline=pipeline,
+        )
+        assert ondemand_res["budget_amount"] == 5_000_000.0
+        assert ondemand_res["countries"] == ["Vietnam"]
+        assert ondemand_res["plot_summary"] == "Filled by newly plugged extension source."
     finally:
         conn.close()
