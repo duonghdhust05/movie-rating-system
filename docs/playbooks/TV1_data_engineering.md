@@ -1,6 +1,6 @@
 # Playbook TV1 — Data Engineering (Acquisition & Storage)
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.1 & §5](../SRS.md)
 > **Nhánh Git gợi ý:** `feat/tv1-data-engineering`
 > **Thư mục sở hữu:** [src/movierating/storage/](../../src/movierating/storage/) & [src/movierating/ingestion/](../../src/movierating/ingestion/)
 

@@ -43,6 +43,7 @@ movie-rating-system/
 │  └─ processed/                     # feature_table.parquet đã lọc leakage (TV2)
 ├─ models/                           # Model artifacts cục bộ & PCA/people_history (TV2 / TV3 / TV4)
 ├─ docs/
+│  ├─ SRS.md                         # Đặc tả yêu cầu phần mềm chuẩn ISO/IEC/IEEE 29148 (FR/NFR/RTM cả 5 TV)
 │  ├─ adr/                           # Architecture Decision Records (ADR-0001: Multi-Source Bronze)
 │  ├─ reports/                       # Báo cáo funnel, scorecard, ablation Val 2024, EDA, SHAP
 │  └─ playbooks/                     # Bộ tài liệu hướng dẫn & WBS chi tiết cho 5 thành viên
@@ -65,30 +66,30 @@ movie-rating-system/
 
 ---
 
-## Trạng thái WBS & Các cập nhật kiến trúc mới nhất (Cập nhật 2026-12-05)
+## Trạng thái WBS & Các cập nhật kiến trúc mới nhất (Cập nhật 2026-12-06)
 
-> **Quyết định kiến trúc chuẩn:** [ADR-0001 — Multi-Source Ingestion (Bronze), Entity Resolution & Survivorship Policy](docs/adr/0001-multi-source-ingestion-and-resolution.md) (đã nghiệm thu bằng 4-Axis Scorecard tại [refactor_after_scorecard.json](docs/reports/refactor_after_scorecard.json)).
+> **Tài liệu chuẩn hóa:** [SRS v1.0 — Bộ Yêu cầu Chức năng & Phi Chức năng (FR/NFR/RTM)](docs/SRS.md) | [ADR-0001 — Multi-Source Ingestion (Bronze), Entity Resolution & Survivorship Policy](docs/adr/0001-multi-source-ingestion-and-resolution.md) (đã nghiệm thu bằng 4-Axis Scorecard tại [refactor_after_scorecard.json](docs/reports/refactor_after_scorecard.json) với `0` cảnh báo C901).
 
 | Giai đoạn (WBS) | Hạng mục chính | Chủ trì | Trạng thái | Bằng chứng / Báo cáo |
 | :--- | :--- | :--- | :--- | :--- |
 | **Wave 0** | Chốt Contracts v0.1 (`t₀=0`, `MIN_NUM_VOTES=100`, DuckDB/Parquet, API Contract) | Cả 5 TV | **Hoàn thành** | [Master Guide](docs/playbooks/00_MASTER_GUIDE_AND_PRE_WAVE0.md) |
 | **Wave 1** | IMDb TSV (`54.456` cohort hợp lệ), Wikidata `P345`, DB schema, TDD 3 tầng, Mock API & UI | TV1, TV2, TV5 | **Hoàn thành** | [acquisition_stats.json](docs/reports/acquisition_stats.json) |
 | **Wave 2A** | Refactor TV1 SOLID + **ADR-0001 Bronze `source_enrichment_raw`** (`supports_as_of`, `field_provenance`, per-source checkpoint, fault isolation) | TV1 (+ TV2) | **Hoàn thành** | [ADR-0001](docs/adr/0001-multi-source-ingestion-and-resolution.md) |
-| **Wave 2B** | TV2 `FeatureTransformer` chuẩn sklearn `fit`/`transform` (single-pass, vectorized), `FeatureBlock` Protocol, `feature_table.parquet` (`54.456` phim), skew `6.94e-17` | TV2 | **Hoàn thành** | [data_funnel.json](docs/reports/data_funnel.json), [refactor_after_scorecard.json](docs/reports/refactor_after_scorecard.json) |
-| **Wave 2C** | Mở rộng nguồn #4 (`imdb_akas`, mặc định sạch geo/festival) & nguồn #5 (**Wikidata Extended `as-of t₀`**: `P577 MIN`, `P179`, `P364`, `P2130`, mặc định tách `P750` proxy) + Ablation `Val 2024` | TV1 + TV2 | **Hoàn thành (12.5k/54k; 100% Val 2024)** | [ablation_imdb_akas_val2024.json](docs/reports/ablation_imdb_akas_val2024.json), [ablation_wikidata_extended_val2024.json](docs/reports/ablation_wikidata_extended_val2024.json) |
-| **Wave 2D** | Backfill nốt `41.933` phim `wikidata_extended` (~1.6h có resume) & rebuild `feature_table.parquet` phủ 100% | TV1 + TV2 | **Kế hoạch ngày kế tiếp** | [wikidata_extended_stats.json](docs/reports/wikidata_extended_stats.json) |
-| **Wave 2E** | EDA 2015–2025, Baseline vs LightGBM/CatBoost/XGBoost, Optuna trên `Val 2024` (Baseline hiện tại: `MAE = 0.7925`, +WD sạch dự phóng `~0.779–0.781`) | TV3 | **Tiếp theo (Sẵn sàng nhận bàn giao)** | [Playbook TV3](docs/playbooks/TV3_eda_modeling.md) |
-| **Wave 2F** | MLflow Registry + Model Gate, SHAP, Conformal 80%, Error Analysis trên `Test 2025` | TV4 | **Tiếp theo** | [Playbook TV4](docs/playbooks/TV4_eval_xai_mlops.md) |
-| **Wave 3** | `RealPredictionService` (tối ưu index `people_history` `< 60ms`), Docker Compose, `snapshot_job`, Prospective Live Eval 2026+ | TV5, TV4, TV1 | **Chưa bắt đầu** | [Playbook TV5](docs/playbooks/TV5_api_ui_integration.md) |
+| **Wave 2B** | TV2 `FeatureTransformer` chuẩn sklearn `fit`/`transform` (single-pass, vectorized), `FeatureBlock` Protocol, `feature_table.parquet` (`54.456` phim), `0` C901 | TV2 | **Hoàn thành** | [data_funnel.json](docs/reports/data_funnel.json), [refactor_after_scorecard.json](docs/reports/refactor_after_scorecard.json) |
+| **Wave 2C–2D** | Mở rộng nguồn #4 (`imdb_akas` sạch geo/festival) & nguồn #5 (**Wikidata Extended `as-of t₀` phủ 100% `54.456` phim**, `http_errors=0`) + rebuild `feature_table.parquet` **92 cột** + Ablation `Val 2024` (`MAE = 0.7819`, `-1.35%`) | TV1 + TV2 | **Hoàn thành (100% 54.456 phim)** | [wikidata_extended_stats.json](docs/reports/wikidata_extended_stats.json), [ablation_wikidata_extended_val2024.json](docs/reports/ablation_wikidata_extended_val2024.json) |
+| **Wave 2E** | EDA 2015–2025, Baseline vs LightGBM/CatBoost/XGBoost, Optuna trên `Val 2024` (Mốc 92 cột hiện tại: `MAE = 0.7819`, `RMSE = 1.0521`, `R² = 0.4440`) | TV3 | **Tiếp theo (Sẵn sàng nhận bàn giao)** | [Playbook TV3](docs/playbooks/TV3_eda_modeling.md), [SRS §4.3](docs/SRS.md) |
+| **Wave 2F** | `metrics.py` + MLflow Registry (PR Wave 1 unblock TV3), Model Gate, SHAP, Conformal 80%, Error Analysis trên `Test 2025` | TV4 | **Tiếp theo (Ưu tiên PR `metrics` + `registry`)** | [Playbook TV4](docs/playbooks/TV4_eval_xai_mlops.md), [SRS §4.4](docs/SRS.md) |
+| **Wave 3** | `RealPredictionService` (tối ưu index `people_history` `< 60ms`), Docker Compose, `snapshot_job`, Prospective Live Eval 2026+ | TV5, TV4, TV1 | **Chưa bắt đầu** | [Playbook TV5](docs/playbooks/TV5_api_ui_integration.md), [SRS §4.5](docs/SRS.md) |
 
 ---
 
-## Tài liệu hướng dẫn chi tiết (Playbooks & ADR)
+## Tài liệu hướng dẫn chi tiết (SRS, Playbooks & ADR)
 
-Mỗi thành viên bắt buộc đọc **Master Guide** và **ADR-0001** trước, sau đó làm theo đúng từng bước trong Playbook của mình:
+Mỗi thành viên bắt buộc đọc **SRS v1.0**, **Master Guide** và **ADR-0001** trước, sau đó làm theo đúng từng bước trong Playbook của mình:
 
 | Thành viên | Tài liệu chi tiết | Nội dung chính |
 | :--- | :--- | :--- |
+| **Đặc tả yêu cầu (SRS)** | [SRS.md](docs/SRS.md) | Đặc tả chuẩn ISO/IEC/IEEE 29148: 27 FR, 21 NFR định lượng, Interface Contracts, RTM & Release Gates |
 | **Chung cả 5 TV** | [00_MASTER_GUIDE_AND_PRE_WAVE0.md](docs/playbooks/00_MASTER_GUIDE_AND_PRE_WAVE0.md) | Kiến trúc tổng thể, từ điển thuật ngữ, Contracts 7 bảng, WBS & Setup máy |
 | **Kiến trúc đa nguồn** | [ADR-0001](docs/adr/0001-multi-source-ingestion-and-resolution.md) ([Index](docs/adr/README.md)) | Bronze `source_enrichment_raw`, `supports_as_of`, `reconcile_sources`, `FeatureBlock` Protocol |
 | **TV1 (Tran Tien Dung) — Data Engineering** | [TV1_data_engineering.md](docs/playbooks/TV1_data_engineering.md) | IMDb TSV, DB 7 bảng, Wikidata `P345`/`P577`, Wikipedia `as-of t₀`, AKAs, On-demand |

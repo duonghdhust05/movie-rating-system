@@ -1,6 +1,7 @@
 # Master Guide & Pre-Wave-0 Self-Start (2026–2027)
 
 > **Dành cho ai?** Toàn bộ 5 thành viên dự án **Movie Rating Prediction System** — đặc biệt là những bạn lần đầu làm dự án Data Science/ML hoặc chưa quen kiến trúc hệ thống.
+> **Tài liệu đặc tả chuẩn (FR/NFR/RTM):** Xem [SRS.md](../SRS.md) để nắm đầy đủ 27 Yêu cầu Chức năng, 21 Yêu cầu Phi Chức năng và tiêu chí nghiệm thu của từng thành viên.
 > **Mục tiêu:** Đọc xong tài liệu này, bạn có thể **tự cài đặt môi trường, hiểu rõ toàn bức tranh dự án, biết chính xác mình làm gì ngay hôm nay (trước cả buổi họp chốt Wave 0)** và cách phối hợp với 4 người còn lại trên cùng một cấu trúc repository thống nhất.
 
 ---
@@ -199,7 +200,7 @@ Khi bắt đầu thực hiện phần của mình theo chu trình **3-Tier Pipel
 | **W1.2** | Refactor TV1 SOLID (`pipeline.py`, `SourceRegistry`) + **ADR-0001 Bronze `source_enrichment_raw`** | TV1 (+ TV2) | **Hoàn thành** | [ADR-0001](../adr/0001-multi-source-ingestion-and-resolution.md), `tests/contracts/test_db_contract.py` |
 | **W2.1** | TV2 Cleaners, Multi-source Resolution (`reconcile_sources`), Cast/Crew History `as-of t₀`, vectorized `FeatureTransformer` (`fit`/`transform`) | TV2 | **Hoàn thành** | `feature_table.parquet` (`54.456` dòng), `data_funnel.json`, `refactor_after_scorecard.json` (skew `6.94e-17`) |
 | **W2.2** | Mở rộng nguồn #4 (`imdb_akas` clean geo/festival) & nguồn #5 (`wikidata_extended` `P577`/`P179`/`P364`/`P2130`, `12.523` phim gồm 100% `Val 2024`) + Ablation `Val 2024` | TV1 + TV2 | **Hoàn thành (12.5k; 100% Val 2024)** | `ablation_imdb_akas_val2024.json`, `ablation_wikidata_extended_val2024.json` (`-1.55%` MAE matched, `-8.2%` nhóm có budget) |
-| **W2.3** | Backfill nốt `41.933` phim `wikidata_extended` (~1.6h resumable) & rebuild `feature_table.parquet` phủ 100% | TV1 + TV2 | **Kế hoạch tiếp theo** | `wikidata_extended_stats.json` (`stored_total >= 54456`), `feature_table.parquet` v2 |
+| **W2.3** | Backfill nốt `41.933` phim `wikidata_extended` & rebuild `feature_table.parquet` phủ 100% (`92` cột sạch, `0` C901) | TV1 + TV2 | **Hoàn thành (100% 54.456 phim)** | `wikidata_extended_stats.json` (`stored_total = 54456`, `http_errors = 0`), `ablation_wikidata_extended_val2024.json` (`Val 2024 MAE = 0.7819`) |
 | **W2.4** | EDA 2015–2025, Baselines, LightGBM/CatBoost/XGBoost, Ablation & Optuna trên `Val 2024` | TV3 | **Sẵn sàng triển khai** | `eda_*.png`, `model_comparison.csv`, `ablation_study.csv`, `models/best_model.joblib` |
 | **W2.5** | MLflow Registry + Model Gate, SHAP, Conformal 80%, Error Analysis trên `Test 2025` | TV4 | **Sẵn sàng triển khai** | Model `Production` trên MLflow, `shap_summary.png`, top-20 error analysis |
 | **W3.1** | Tích hợp `RealPredictionService` (tối ưu index `people_history` `< 60ms`), 3 tab UI, Docker Compose & CI | TV5 | **Chờ W2.4–W2.5** | `docker compose up` chạy sạch End-to-End |

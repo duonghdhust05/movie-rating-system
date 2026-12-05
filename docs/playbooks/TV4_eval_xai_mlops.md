@@ -1,6 +1,6 @@
 # Playbook TV4 — Evaluation, XAI, MLOps & Prospective Tracking
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.4 & §5](../SRS.md)
 > **Nhánh Git gợi ý:** `feat/tv4-eval-xai-mlops`
 > **Thư mục sở hữu:** [src/movierating/evaluation/](../../src/movierating/evaluation/)
 
@@ -18,7 +18,11 @@ Bạn là **Giám khảo độc lập & Kỹ sư độ tin cậy AI (Evaluation,
   - Giao **Báo cáo đánh giá Test 2025 + Error Analysis + Bảng theo dõi phim mới cuối 2026** cho cả nhóm bảo vệ.
 - **Nếu bạn làm sai, dự án gãy ở đâu?**
   - Nếu thiếu MLflow / Model Gate: TV3 và TV5 sẽ truyền tay file `.joblib` thủ công, rất dễ nhầm phiên bản model cũ/mới.
+  - Nếu thiếu Conformal (`predict_with_interval`) hoặc SHAP (`explain_single`): API `POST /predict` của TV5 **không thể chạy đúng Prediction API Contract** (`confidence_interval` và `top_factors` là trường bắt buộc).
   - Nếu thiếu Prospective Evaluation (chỉ đánh giá trên dữ liệu tĩnh 2025): hệ thống chưa chứng minh được năng lực chạy trên phim mới thực tế ngoài đời.
+- **Lưu ý phân định vai trò (Không phải Software QA) & Phối hợp với TV3:**
+  - Bản chất TV4 là **ML Evaluation, XAI & MLOps Engineer** (trực tiếp viết mã production chạy trên đường dẫn `/predict` + hạ tầng MLflow + đánh giá khoa học), **không phải** QA tester viết test hộ các thành viên khác (mỗi thành viên tự viết 3-Tier TDD tests cho module của mình).
+  - File [metrics.py](../../src/movierating/evaluation/metrics.py) thuộc TV4 làm **Single Source of Truth** (công thức chuẩn + Model Gate + Slice Audit) để TV3 **import dùng chung** trong `train.py`/`ablation.py`/`tune.py`. **Ưu tiên số 1 của TV4** là mở sớm PR Wave 1 cho `metrics.py` (lưu ý đổi default `votes_col="eval_num_votes"` khớp Gold Contract) và `registry.py` để mở khóa cho TV3.
 
 ---
 
