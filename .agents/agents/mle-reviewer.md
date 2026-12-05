@@ -71,7 +71,7 @@ Do not rewrite the system unless asked. Report concrete findings with file and l
 
 - Outputs satisfy `PredictResponse` (`1.0 <= ci_lower <= predicted_rating <= ci_upper <= 10.0`), fail-closed on `NaN`/`Inf` or invalid inputs (zero `fillna(0)` on budgets/runtimes/ratings).
 - SHAP `TreeExplainer` satisfies additivity (`expected_value + sum(shap_values) ≈ predict(row)`), and MLflow Model Gate promotes only when `val_mae` beats baseline by `>= 5%`.
-- Contracts match `src/movierating/schemas.py` and `src/movierating/storage/db.py` verified via `uv run pytest tests/test_contracts.py -v`.
+- Contracts match `src/movierating/schemas.py` and `src/movierating/storage/db.py` verified via `uv run pytest tests/contracts/ -v`.
 
 ## Diagnostic Commands
 

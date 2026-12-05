@@ -1,4 +1,4 @@
-"""FeatureTransformer dung chung cho Train (TV3) va Inference API (TV5) (Owner: TV2)."""
+"""FeatureTransformer chuan sklearn fit/transform dung chung cho Train (TV3) & API (TV5) - TV2."""
 
 import json
 from datetime import date, datetime
@@ -10,10 +10,11 @@ import pandas as pd
 
 from movierating.config import settings
 from movierating.preparation.cleaners import (
+    FX_TO_USD,
     IMDB_GENRES,
-    clean_runtime,
-    encode_genres,
-    extract_budget_features,
+    MAX_RUNTIME_MINUTES,
+    MIN_RUNTIME_MINUTES,
+    parse_budget_to_usd,
     parse_string_list,
 )
 from movierating.preparation.cohort import (
@@ -28,7 +29,7 @@ from movierating.preparation.history_features import (
 )
 from movierating.preparation.matching import export_fuzzy_audit_sample, match_imdb_and_wiki
 from movierating.preparation.text_features import (
-    build_plot_embeddings,
+    fit_plot_pca,
     load_pca_model,
     save_pca_model,
     transform_plot_embeddings,
@@ -46,17 +47,31 @@ TOP_COUNTRIES: tuple[str, ...] = (
     "China",
     "Italy",
 )
-_COUNTRY_KEY_MAP: dict[str, str] = {
-    country.lower(): f"country_{country.replace(' ', '_')}" for country in TOP_COUNTRIES
+_COUNTRY_INDEX_MAP: dict[str, int] = {
+    country.lower(): idx for idx, country in enumerate(TOP_COUNTRIES)
 }
-COUNTRY_COLUMNS: tuple[str, ...] = tuple(_COUNTRY_KEY_MAP.values()) + ("country_Other",)
+_COUNTRY_OTHER_IDX = len(TOP_COUNTRIES)
+COUNTRY_COLUMNS: tuple[str, ...] = tuple(
+    f"country_{country.replace(' ', '_')}" for country in TOP_COUNTRIES
+) + ("country_Other",)
 GENRE_COLUMNS: tuple[str, ...] = tuple(f"genre_{genre.replace('-', '_')}" for genre in IMDB_GENRES)
+_GENRE_INDEX_MAP: dict[str, int] = {genre.lower(): idx for idx, genre in enumerate(IMDB_GENRES)}
+_FX_TO_USD_LOWER: dict[str, float] = {key.lower(): rate for key, rate in FX_TO_USD.items()}
+
 METADATA_COLUMNS: tuple[str, ...] = (
     "tconst",
     "release_year",
     "split",
     "target_rating",
     "eval_num_votes",
+)
+HISTORY_COLUMNS: tuple[str, ...] = (
+    "director_prev_movies_count",
+    "director_prev_avg_rating",
+    "is_debut_director",
+    "cast_top3_prev_movies_sum",
+    "cast_top3_prev_avg_rating",
+    "is_debut_cast",
 )
 FLOAT_BASE_COLUMNS: frozenset[str] = frozenset(
     {
@@ -81,12 +96,7 @@ def build_feature_column_order(n_pca_components: int) -> list[str]:
         "num_production_companies",
         *COUNTRY_COLUMNS,
         *GENRE_COLUMNS,
-        "director_prev_movies_count",
-        "director_prev_avg_rating",
-        "is_debut_director",
-        "cast_top3_prev_movies_sum",
-        "cast_top3_prev_avg_rating",
-        "is_debut_cast",
+        *HISTORY_COLUMNS,
         "plot_char_len",
         *(f"plot_emb_{i}" for i in range(n_pca_components)),
     ]
@@ -101,64 +111,183 @@ def _query_df(db_conn: Any, sql: str, params: list[Any] | None = None) -> pd.Dat
     return pd.DataFrame(rows, columns=columns)
 
 
-def _extract_release_month(row: dict[str, Any]) -> float:
-    for key in ("as_of_date", "release_date"):
-        val = row.get(key)
-        if val is None:
+def _vectorized_clean_runtime(df: pd.DataFrame) -> np.ndarray:
+    """Vectorized runtime cleaning keeping finite values rounded within [30, 360]."""
+    n = len(df)
+    if "runtime_minutes" not in df.columns or n == 0:
+        return np.full(n, np.nan, dtype=np.float64)
+
+    series = df["runtime_minutes"]
+    if pd.api.types.is_bool_dtype(series):
+        return np.full(n, np.nan, dtype=np.float64)
+    if pd.api.types.is_numeric_dtype(series):
+        arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
+    else:
+        sanitized = [
+            None if isinstance(v, bool | list | tuple | dict | set | np.ndarray) else v
+            for v in series.tolist()
+        ]
+        arr = pd.to_numeric(pd.Series(sanitized), errors="coerce").to_numpy(
+            dtype=np.float64, na_value=np.nan
+        )
+
+    out = np.full(n, np.nan, dtype=np.float64)
+    finite = np.isfinite(arr)
+    if finite.any():
+        rounded = np.rint(arr[finite])
+        valid = (rounded >= MIN_RUNTIME_MINUTES) & (rounded <= MAX_RUNTIME_MINUTES)
+        out[np.flatnonzero(finite)[valid]] = rounded[valid]
+    return out
+
+
+def _extract_month_from_series(series: pd.Series) -> np.ndarray:
+    n = len(series)
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
+    if pd.api.types.is_datetime64_any_dtype(series):
+        dt = series
+    else:
+        cleaned: list[Any] = []
+        for val in series.tolist():
+            if val is None or isinstance(val, bool | list | tuple | dict | set | np.ndarray):
+                cleaned.append(None)
+            elif isinstance(val, pd.Timestamp):
+                cleaned.append(None if pd.isna(val) else val.date())
+            elif isinstance(val, datetime):
+                cleaned.append(val.date())
+            elif isinstance(val, date):
+                cleaned.append(val)
+            elif isinstance(val, str):
+                s = val.strip()
+                cleaned.append(s[:10] if len(s) >= 10 else None)
+            else:
+                cleaned.append(None)
+        dt = pd.to_datetime(pd.Series(cleaned), format="%Y-%m-%d", errors="coerce")
+    return dt.dt.month.to_numpy(dtype=np.float64, na_value=np.nan)
+
+
+def _vectorized_release_month(df: pd.DataFrame) -> np.ndarray:
+    n = len(df)
+    months = np.full(n, np.nan, dtype=np.float64)
+    if n == 0:
+        return months
+    for col in ("as_of_date", "release_date"):
+        if col not in df.columns:
             continue
-        if isinstance(val, pd.Timestamp):
-            if not pd.isna(val):
-                return float(val.month)
-            continue
-        if isinstance(val, date | datetime):
-            return float(val.month)
-        if isinstance(val, str):
-            stripped = val.strip()
-            if len(stripped) >= 10:
-                try:
-                    return float(date.fromisoformat(stripped[:10]).month)
-                except ValueError:
-                    continue
-    return float("nan")
+        missing = np.isnan(months)
+        if not missing.any():
+            break
+        parsed = _extract_month_from_series(df[col])
+        months = np.where(missing, parsed, months)
+    return months
 
 
-def _encode_countries(countries_raw: Any) -> dict[str, int]:
-    encoded: dict[str, int] = {col: 0 for col in COUNTRY_COLUMNS}
-    for country in parse_string_list(countries_raw):
-        col = _COUNTRY_KEY_MAP.get(country.lower(), "country_Other")
-        encoded[col] = 1
-    return encoded
+def _vectorized_budget_features(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized budget resolution: structured (amount, currency) first, budget_raw fallback."""
+    n = len(df)
+    if n == 0:
+        empty_f = np.empty(0, dtype=np.float64)
+        return empty_f, empty_f.copy(), np.empty(0, dtype=np.int64)
+
+    budget_usd = np.full(n, np.nan, dtype=np.float64)
+
+    if "budget_amount" in df.columns:
+        amt_series = df["budget_amount"]
+        if pd.api.types.is_bool_dtype(amt_series):
+            amounts = np.full(n, np.nan, dtype=np.float64)
+        elif pd.api.types.is_numeric_dtype(amt_series):
+            amounts = pd.to_numeric(amt_series, errors="coerce").to_numpy(
+                dtype=np.float64, na_value=np.nan
+            )
+        else:
+            sanitized = [
+                None if isinstance(v, bool | list | tuple | dict | set | np.ndarray) else v
+                for v in amt_series.tolist()
+            ]
+            amounts = pd.to_numeric(pd.Series(sanitized), errors="coerce").to_numpy(
+                dtype=np.float64, na_value=np.nan
+            )
+
+        pos_mask = np.isfinite(amounts) & (amounts > 0.0)
+        if pos_mask.any():
+            if "budget_currency" in df.columns:
+                raw_curr = df["budget_currency"].tolist()
+                fx = np.full(n, np.nan, dtype=np.float64)
+                for idx in np.flatnonzero(pos_mask):
+                    curr = raw_curr[idx]
+                    if curr is None or (isinstance(curr, float) and np.isnan(curr)):
+                        fx[idx] = 1.0
+                    elif isinstance(curr, str):
+                        key = curr.strip().lower()
+                        fx[idx] = 1.0 if not key else _FX_TO_USD_LOWER.get(key, np.nan)
+            else:
+                fx = np.ones(n, dtype=np.float64)
+
+            resolved = pos_mask & np.isfinite(fx)
+            if resolved.any():
+                budget_usd[resolved] = np.round(amounts[resolved] * fx[resolved], 2)
+
+    missing_idx = np.flatnonzero(np.isnan(budget_usd))
+    if len(missing_idx) > 0 and "budget_raw" in df.columns:
+        raw_budgets = df["budget_raw"].tolist()
+        for idx in missing_idx:
+            parsed = parse_budget_to_usd(raw_budgets[idx])
+            if parsed is not None:
+                budget_usd[idx] = parsed
+
+    valid_budget = np.isfinite(budget_usd) & (budget_usd > 0.0)
+    log_budget_usd = np.full(n, np.nan, dtype=np.float64)
+    if valid_budget.any():
+        log_budget_usd[valid_budget] = np.log1p(budget_usd[valid_budget])
+    is_budget_missing = (~valid_budget).astype(np.int64)
+    return budget_usd, log_budget_usd, is_budget_missing
 
 
-def _build_static_features_row(row: dict[str, Any]) -> dict[str, Any]:
-    runtime_val = clean_runtime(row.get("runtime_minutes"))
-    budget_feats = extract_budget_features(
-        row.get("budget_amount"),
-        row.get("budget_currency"),
-        row.get("budget_raw"),
-    )
-    companies = parse_string_list(row.get("production_companies"))
-    country_feats = _encode_countries(row.get("countries"))
-    genre_feats = encode_genres(row.get("genres"))
+def _build_static_features_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Vectorized builder for all static pre-release features (shared by batch & single)."""
+    n = len(df)
+    runtime_arr = _vectorized_clean_runtime(df)
+    month_arr = _vectorized_release_month(df)
+    budget_usd, log_budget_usd, is_budget_missing = _vectorized_budget_features(df)
 
-    return {
-        "runtime_minutes": float(runtime_val) if runtime_val is not None else float("nan"),
-        "release_month": _extract_release_month(row),
-        "budget_usd": (
-            float(budget_feats["budget_usd"])
-            if budget_feats["budget_usd"] is not None
-            else float("nan")
-        ),
-        "log_budget_usd": (
-            float(budget_feats["log_budget_usd"])
-            if budget_feats["log_budget_usd"] is not None
-            else float("nan")
-        ),
-        "is_budget_missing": int(budget_feats["is_budget_missing"] or 0),
-        "num_production_companies": len(companies),
-        **country_feats,
-        **genre_feats,
+    if "production_companies" in df.columns and n > 0:
+        num_companies = np.fromiter(
+            (len(parse_string_list(val)) for val in df["production_companies"].tolist()),
+            dtype=np.int64,
+            count=n,
+        )
+    else:
+        num_companies = np.zeros(n, dtype=np.int64)
+
+    country_matrix = np.zeros((n, len(COUNTRY_COLUMNS)), dtype=np.int64)
+    if "countries" in df.columns and n > 0:
+        for row_idx, raw_countries in enumerate(df["countries"].tolist()):
+            for country in parse_string_list(raw_countries):
+                col_idx = _COUNTRY_INDEX_MAP.get(country.lower(), _COUNTRY_OTHER_IDX)
+                country_matrix[row_idx, col_idx] = 1
+
+    genre_matrix = np.zeros((n, len(GENRE_COLUMNS)), dtype=np.int64)
+    if "genres" in df.columns and n > 0:
+        for row_idx, raw_genres in enumerate(df["genres"].tolist()):
+            for genre in parse_string_list(raw_genres):
+                col_idx = _GENRE_INDEX_MAP.get(genre.lower())
+                if col_idx is not None:
+                    genre_matrix[row_idx, col_idx] = 1
+
+    data: dict[str, Any] = {
+        "runtime_minutes": runtime_arr,
+        "release_month": month_arr,
+        "budget_usd": budget_usd,
+        "log_budget_usd": log_budget_usd,
+        "is_budget_missing": is_budget_missing,
+        "num_production_companies": num_companies,
     }
+    for idx, col in enumerate(COUNTRY_COLUMNS):
+        data[col] = country_matrix[:, idx]
+    for idx, col in enumerate(GENRE_COLUMNS):
+        data[col] = genre_matrix[:, idx]
+
+    return pd.DataFrame(data, index=df.index)
 
 
 def _align_and_cast_feature_frame(
@@ -168,14 +297,22 @@ def _align_and_cast_feature_frame(
     ordered_cols = build_feature_column_order(n_pca_components)
     float_cols = FLOAT_BASE_COLUMNS | {f"plot_emb_{i}" for i in range(n_pca_components)}
 
-    aligned = pd.DataFrame(index=df.index)
+    data: dict[str, Any] = {}
+    n = len(df)
     for col in ordered_cols:
-        series = df[col] if col in df.columns else pd.Series(np.nan, index=df.index)
-        if col in float_cols:
-            aligned[col] = pd.to_numeric(series, errors="coerce").astype("float64")
+        if col in df.columns:
+            series = df[col]
+            if col in float_cols:
+                data[col] = pd.to_numeric(series, errors="coerce").astype("float64")
+            else:
+                data[col] = pd.to_numeric(series, errors="coerce").fillna(0).astype("int64")
         else:
-            aligned[col] = pd.to_numeric(series, errors="coerce").fillna(0).astype("int64")
+            if col in float_cols:
+                data[col] = pd.Series(np.full(n, np.nan, dtype=np.float64), index=df.index)
+            else:
+                data[col] = pd.Series(np.zeros(n, dtype=np.int64), index=df.index)
 
+    aligned = pd.DataFrame(data, index=df.index)[ordered_cols]
     assert_no_forbidden_columns(aligned)
     return aligned
 
@@ -253,9 +390,13 @@ def _resolve_movie_credits(
     if credits_df.empty:
         return [], []
 
-    for row in credits_df.to_dict(orient="records"):
-        nconst = str(row.get("nconst") or "").strip()
-        category = str(row.get("category") or "").strip().lower()
+    for nconst_raw, cat_raw in zip(
+        credits_df["nconst"].tolist(),
+        credits_df["category"].tolist(),
+        strict=True,
+    ):
+        nconst = str(nconst_raw or "").strip()
+        category = str(cat_raw or "").strip().lower()
         if not nconst:
             continue
         if category == "director" and nconst not in directors:
@@ -265,8 +406,63 @@ def _resolve_movie_credits(
     return directors, cast
 
 
+def _extract_history_frame(
+    df: pd.DataFrame,
+    *,
+    people_history: pd.DataFrame | None,
+    min_num_votes: int,
+) -> pd.DataFrame:
+    """Resolve director/cast history columns cleanly for pure transform() calls."""
+    n = len(df)
+    if all(col in df.columns for col in HISTORY_COLUMNS):
+        out = pd.DataFrame(index=df.index)
+        for col, default in (
+            ("director_prev_movies_count", 0),
+            ("is_debut_director", 1),
+            ("cast_top3_prev_movies_sum", 0),
+            ("is_debut_cast", 1),
+        ):
+            out[col] = pd.to_numeric(df[col], errors="coerce").fillna(default).astype("int64")
+        for col in ("director_prev_avg_rating", "cast_top3_prev_avg_rating"):
+            out[col] = pd.to_numeric(df[col], errors="coerce").astype("float64")
+        return out[list(HISTORY_COLUMNS)]
+
+    if people_history is not None and not people_history.empty and "tconst" in df.columns:
+        dir_hist = compute_director_history_asof(people_history, min_num_votes=min_num_votes)
+        cast_hist = compute_cast_history_asof(
+            people_history,
+            top_k=3,
+            min_num_votes=min_num_votes,
+        )
+        merged = (
+            df[["tconst"]]
+            .merge(dir_hist, on="tconst", how="left")
+            .merge(cast_hist, on="tconst", how="left")
+        )
+        merged.index = df.index
+        return _extract_history_frame(merged, people_history=None, min_num_votes=min_num_votes)
+
+    return pd.DataFrame(
+        {
+            "director_prev_movies_count": np.zeros(n, dtype=np.int64),
+            "director_prev_avg_rating": np.full(n, np.nan, dtype=np.float64),
+            "is_debut_director": np.ones(n, dtype=np.int64),
+            "cast_top3_prev_movies_sum": np.zeros(n, dtype=np.int64),
+            "cast_top3_prev_avg_rating": np.full(n, np.nan, dtype=np.float64),
+            "is_debut_cast": np.ones(n, dtype=np.int64),
+        },
+        index=df.index,
+    )
+
+
 class FeatureTransformer:
-    """Dam bao khong co Train-Inference Skew giua batch training va on-demand prediction."""
+    """Dam bao khong co Train-Inference Skew giua batch training va on-demand prediction.
+
+    Tach biet ranh gioi chuan sklearn:
+    - `fit(df)` / `transform(df)` / `fit_transform(df)`: thuan in-memory, zero side-effect.
+    - `save_artifacts()` / `load_artifacts()`: luu/nap PCA & people_history.
+    - `fit_transform_batch(db_conn)` & `transform_single_movie(raw_movie, db_conn)`: orchestration.
+    """
 
     def __init__(
         self,
@@ -286,6 +482,93 @@ class FeatureTransformer:
         self.encoder = encoder
         self._pca_model: Any | None = None
         self._people_history: pd.DataFrame | None = None
+        self._is_fitted: bool = False
+
+    def fit(
+        self,
+        df: pd.DataFrame,
+        *,
+        people_history: pd.DataFrame | None = None,
+        train_mask: pd.Series | None = None,
+    ) -> "FeatureTransformer":
+        """Hoc state (PCA + people_history) thuan in-memory tren tap train, khong ghi dia."""
+        if not isinstance(df, pd.DataFrame):
+            raise ValueError("df must be a pandas DataFrame")
+
+        self._pca_model = fit_plot_pca(
+            df,
+            n_components=self.n_pca_components,
+            train_mask=train_mask,
+            encoder=self.encoder,
+        )
+        if people_history is not None:
+            self._people_history = people_history.copy()
+        self._is_fitted = True
+        return self
+
+    def transform(
+        self,
+        df: pd.DataFrame,
+        *,
+        people_history: pd.DataFrame | None = None,
+    ) -> pd.DataFrame:
+        """Bien doi thuan in-memory bang state da fit, khong doi state va khong ghi dia."""
+        if not isinstance(df, pd.DataFrame):
+            raise ValueError("df must be a pandas DataFrame")
+
+        pca_model = self._ensure_pca_model()
+        n_comp = int(getattr(pca_model, "n_components_", self.n_pca_components))
+
+        if df.empty:
+            return _align_and_cast_feature_frame(
+                pd.DataFrame(index=df.index), n_pca_components=n_comp
+            )
+
+        static_df = _build_static_features_frame(df)
+        active_history = people_history if people_history is not None else self._people_history
+        history_df = _extract_history_frame(
+            df,
+            people_history=active_history,
+            min_num_votes=self.min_num_votes,
+        )
+        text_df = transform_plot_embeddings(df, pca_model, encoder=self.encoder)
+
+        raw_x = pd.concat([static_df, history_df, text_df], axis=1)
+        return _align_and_cast_feature_frame(raw_x, n_pca_components=n_comp)
+
+    def fit_transform(
+        self,
+        df: pd.DataFrame,
+        *,
+        people_history: pd.DataFrame | None = None,
+        train_mask: pd.Series | None = None,
+    ) -> pd.DataFrame:
+        """Sklearn-style in-memory fit() + transform() voi zero disk side-effects."""
+        return self.fit(
+            df,
+            people_history=people_history,
+            train_mask=train_mask,
+        ).transform(df, people_history=people_history)
+
+    def save_artifacts(self) -> None:
+        """Luu PCA model va people_history_latest ra `models_dir`."""
+        if self._pca_model is None:
+            raise RuntimeError("Cannot save artifacts before fit(): pca_model is not fitted")
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        save_pca_model(self._pca_model, self.models_dir / "pca_model.joblib")
+        if self._people_history is not None:
+            self._people_history.to_parquet(
+                self.models_dir / "people_history_latest.parquet", index=False
+            )
+
+    def load_artifacts(self) -> "FeatureTransformer":
+        """Nap PCA model va people_history_latest tu `models_dir`."""
+        self._pca_model = load_pca_model(self.models_dir / "pca_model.joblib")
+        history_path = self.models_dir / "people_history_latest.parquet"
+        if history_path.is_file():
+            self._people_history = pd.read_parquet(history_path)
+        self._is_fitted = True
+        return self
 
     def _load_raw_tables(
         self,
@@ -349,10 +632,7 @@ class FeatureTransformer:
         export_fuzzy_audit_sample(matched_df, self.processed_dir / "fuzzy_audit_sample.csv")
 
         matched_with_ratings = matched_df.merge(latest_ratings_df, on="tconst", how="left")
-
         people_history = self._build_people_history(credits_df, matched_with_ratings)
-        self._people_history = people_history
-        people_history.to_parquet(self.models_dir / "people_history_latest.parquet", index=False)
 
         dir_hist = compute_director_history_asof(people_history, min_num_votes=self.min_num_votes)
         cast_hist = compute_cast_history_asof(
@@ -369,40 +649,14 @@ class FeatureTransformer:
         cohort_df = cohort_df.merge(dir_hist, on="tconst", how="left").merge(
             cast_hist, on="tconst", how="left"
         )
-        for col, fill_val in (
-            ("director_prev_movies_count", 0),
-            ("is_debut_director", 1),
-            ("cast_top3_prev_movies_sum", 0),
-            ("is_debut_cast", 1),
-        ):
-            cohort_df[col] = pd.to_numeric(cohort_df[col], errors="coerce").fillna(fill_val)
-
-        static_rows = [_build_static_features_row(r) for r in cohort_df.to_dict(orient="records")]
-        static_df = pd.DataFrame(static_rows, index=cohort_df.index)
 
         train_mask = cohort_df["split"].eq("train")
-        text_df, pca_model = build_plot_embeddings(
+        aligned_x = self.fit_transform(
             cohort_df,
-            n_components=self.n_pca_components,
+            people_history=people_history,
             train_mask=train_mask,
-            encoder=self.encoder,
         )
-        self._pca_model = pca_model
-        save_pca_model(pca_model, self.models_dir / "pca_model.joblib")
-
-        history_cols = [
-            "director_prev_movies_count",
-            "director_prev_avg_rating",
-            "is_debut_director",
-            "cast_top3_prev_movies_sum",
-            "cast_top3_prev_avg_rating",
-            "is_debut_cast",
-        ]
-        raw_x = pd.concat(
-            [static_df, cohort_df[history_cols], text_df.reset_index(drop=True)],
-            axis=1,
-        )
-        aligned_x = _align_and_cast_feature_frame(raw_x, n_pca_components=self.n_pca_components)
+        self.save_artifacts()
 
         metadata_df = pd.DataFrame(
             {
@@ -433,6 +687,7 @@ class FeatureTransformer:
     def _ensure_pca_model(self) -> Any:
         if self._pca_model is None:
             self._pca_model = load_pca_model(self.models_dir / "pca_model.joblib")
+            self._is_fitted = True
         return self._pca_model
 
     def _ensure_people_history(self, db_conn: Any | None) -> pd.DataFrame:
@@ -464,11 +719,9 @@ class FeatureTransformer:
         if not isinstance(raw_movie, dict):
             raise ValueError("raw_movie must be a dict matching Raw Data Contract")
 
-        pca_model = self._ensure_pca_model()
-        n_comp = int(getattr(pca_model, "n_components_", self.n_pca_components))
+        self._ensure_pca_model()
         people_history = self._ensure_people_history(db_conn)
 
-        static_feats = _build_static_features_row(raw_movie)
         directors, cast = _resolve_movie_credits(raw_movie, db_conn)
         as_of = _resolve_as_of_cutoff(raw_movie)
         hist_feats = lookup_people_history_asof(
@@ -480,20 +733,5 @@ class FeatureTransformer:
             min_num_votes=self.min_num_votes,
         )
 
-        text_input = pd.DataFrame(
-            [
-                {
-                    "primary_title": raw_movie.get("primary_title") or raw_movie.get("title"),
-                    "genres": raw_movie.get("genres"),
-                    "plot_summary": raw_movie.get("plot_summary"),
-                }
-            ]
-        )
-        text_df = transform_plot_embeddings(text_input, pca_model, encoder=self.encoder)
-
-        combined_row = {
-            **static_feats,
-            **hist_feats,
-            **text_df.iloc[0].to_dict(),
-        }
-        return _align_and_cast_feature_frame(pd.DataFrame([combined_row]), n_pca_components=n_comp)
+        single_row = {**raw_movie, **hist_feats}
+        return self.transform(pd.DataFrame([single_row]))

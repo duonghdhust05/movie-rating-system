@@ -12,7 +12,7 @@ description: >
 
 1. **Verify workspace state:** Run `git status -sb` and `git rev-parse --short HEAD`.
 2. **Contract & schema drift check:**
-   - Run `uv run pytest tests/test_contracts.py -v` if touching schemas (`src/movierating/schemas.py`), config (`src/movierating/config.py`), or DB tables (`src/movierating/storage/db.py`).
+   - Run `uv run pytest tests/contracts/ -v` if touching schemas (`src/movierating/schemas.py`), config (`src/movierating/config.py`), or DB tables (`src/movierating/storage/db.py`).
    - Verify every referenced symbol, config key, schema, and file path against `HEAD` via `git grep` on `src/movierating/`, `ui/`, and `tests/`.
 3. **Call-Graph census:** Run `git grep` on target function/class/config to list 100% of callers. Never guess callers.
 4. **T2 Research Artifact (T2 only):** If scope spans > 1 module or has statistical/ML uncertainty, record verified facts + rejected approaches in `.scratch/research/<branch-slug>.md`.

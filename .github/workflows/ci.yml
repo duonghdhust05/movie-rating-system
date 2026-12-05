@@ -7,7 +7,7 @@ on:
     branches: ["main"]
 
 jobs:
-  lint-and-test:
+  pipeline-gate:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -21,8 +21,13 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      - name: Run Ruff linter
-        run: uv run ruff check .
+      - name: Gate 1 - Ruff lint and format check
+        run: |
+          uv run ruff check .
+          uv run ruff format --check src/movierating/preparation/ tests/
 
-      - name: Run Pytest suite
-        run: uv run pytest -v
+      - name: Gate 2 - Tier 1 Unit & Tier 2 Contract tests
+        run: uv run pytest tests/unit/ tests/contracts/ -v
+
+      - name: Gate 3 - Tier 3 ML Invariants & Behavioral Eval Smoke Gate
+        run: uv run pytest tests/ml_invariants/ -v
