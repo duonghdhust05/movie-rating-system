@@ -18,8 +18,10 @@ class FakePlotEncoder:
 
     def __init__(self) -> None:
         self.last_texts: list[str] = []
+        self.call_count: int = 0
 
     def encode(self, texts: list[str], **_kwargs: object) -> np.ndarray:
+        self.call_count += 1
         self.last_texts = list(texts)
         rows = [
             [b / 255.0 for b in hashlib.blake2b(t.encode("utf-8"), digest_size=8).digest()]

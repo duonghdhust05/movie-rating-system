@@ -1,5 +1,6 @@
 """Tier 3 ML Invariants: Anti-Leakage, Temporal Split Isolation & as-of t0 Compliance."""
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from movierating.ingestion.wikipedia import fetch_wiki_revision_asof
 from movierating.modeling.train import split_by_year
 from movierating.preparation.cohort import assign_temporal_split
 from movierating.preparation.history_features import compute_director_history_asof
+from movierating.preparation.matching import SourceMatchSpec, reconcile_sources
 from movierating.preparation.text_features import build_plot_embeddings
 from movierating.preparation.transformer import FeatureTransformer
 from tests.conftest import (
@@ -275,3 +277,88 @@ def test_temporal_split_strictly_ordered() -> None:
     assert train_df["release_year"].max() <= 2023
     assert val_df["release_year"].unique().tolist() == [2024]
     assert test_df["release_year"].unique().tolist() == [2025]
+
+
+def test_reconcile_sources_blocks_non_asof_sources_and_tracks_provenance() -> None:
+    """[ADR-0001][MultiSource-AsOf-Survivorship] 3-source resolution blocks non-asof by default."""
+    movies_df = pd.DataFrame(
+        [
+            {"tconst": "tt1160419", "primary_title": "Dune", "start_year": 2021},
+            {"tconst": "tt15398776", "primary_title": "Oppenheimer", "start_year": 2023},
+        ]
+    )
+    wiki_df = pd.DataFrame(
+        [
+            {
+                "tconst": "tt1160419",
+                "enwiki_title": "Dune (2021 film)",
+                "start_year": 2021,
+                "plot_summary": "Wiki as-of Dune plot.",
+                "budget_amount": None,
+                "supports_as_of": True,
+            }
+        ]
+    )
+    # ID-less 3rd source (fuzzy match via title + year) with supports_as_of=True
+    archive_df = pd.DataFrame(
+        [
+            {
+                "tconst": None,
+                "film_title": "Dune",
+                "year": 2021,
+                "budget_amount": 165_000_000.0,
+                "budget_currency": "USD",
+                "supports_as_of": True,
+            }
+        ]
+    )
+    # Non-as-of fallback (e.g., TMDB): must be blocked when require_as_of=True
+    tmdb_df = pd.DataFrame(
+        [
+            {
+                "tconst": "tt15398776",
+                "title": "Oppenheimer",
+                "release_year": 2023,
+                "budget_amount": 100_000_000.0,
+                "plot_summary": "Post-release TMDB overview.",
+                "supports_as_of": False,
+            }
+        ]
+    )
+
+    specs = {
+        "wikidata_wikipedia": SourceMatchSpec(
+            source_name="wikidata_wikipedia", id_col="tconst", title_col="enwiki_title"
+        ),
+        "boxoffice_archive": SourceMatchSpec(
+            source_name="boxoffice_archive",
+            id_col="tconst",
+            title_col="film_title",
+            year_col="year",
+        ),
+        "tmdb_fallback": SourceMatchSpec(
+            source_name="tmdb_fallback", id_col="tconst", title_col="title", year_col="release_year"
+        ),
+    }
+    frames = {
+        "wikidata_wikipedia": wiki_df,
+        "boxoffice_archive": archive_df,
+        "tmdb_fallback": tmdb_df,
+    }
+
+    strict_df, strict_report = reconcile_sources(movies_df, frames, specs=specs, require_as_of=True)
+    by_id = strict_df.set_index("tconst")
+    assert strict_report["dropped_non_as_of_rows"]["tmdb_fallback"] == 1
+    assert by_id.loc["tt1160419", "plot_summary"] == "Wiki as-of Dune plot."
+    assert by_id.loc["tt1160419", "budget_amount"] == 165_000_000.0
+    dune_prov = json.loads(by_id.loc["tt1160419", "field_provenance_json"])
+    assert dune_prov["plot_summary"] == "wikidata_wikipedia"
+    assert dune_prov["budget_amount"] == "boxoffice_archive"
+    # Oppenheimer had only non-as-of TMDB -> must remain None under strict anti-leakage
+    assert pd.isna(by_id.loc["tt15398776", "budget_amount"])
+
+    # Controlled ablation mode (require_as_of=False) permits TMDB fill with explicit provenance
+    ablation_df, _ = reconcile_sources(movies_df, frames, specs=specs, require_as_of=False)
+    opp_row = ablation_df.set_index("tconst").loc["tt15398776"]
+    assert opp_row["budget_amount"] == 100_000_000.0
+    assert json.loads(opp_row["field_provenance_json"])["budget_amount"] == "tmdb_fallback"

@@ -15,12 +15,15 @@ from movierating.ingestion.ondemand import MovieNotFoundError, fetch_movie_ondem
 from movierating.ingestion.pipeline import (
     EnrichmentPipeline,
     MovieQuery,
+    SourceRegistry,
+    build_default_pipeline,
     merge_wiki_records,
 )
 from movierating.ingestion.snapshot_job import run_rating_snapshot_job
 from movierating.ingestion.tmdb import fetch_tmdb_fallback
 from movierating.ingestion.wikidata import build_sparql_query, fetch_wikidata_batch
 from movierating.ingestion.wikipedia import fetch_wiki_revision_asof
+from movierating.schemas import WikiMovieRecord
 from movierating.storage.db import ensure_schema, get_connection
 
 pytestmark = pytest.mark.unit
@@ -399,6 +402,7 @@ def test_merge_wiki_records_preserves_primary_fields_and_fills_gaps() -> None:
         countries=["United Kingdom"],
         production_companies=["Syncopy"],
         data_source="tmdb_fallback",
+        supports_as_of=False,
     )
 
     merged = merge_wiki_records(primary, fallback)
@@ -408,12 +412,17 @@ def test_merge_wiki_records_preserves_primary_fields_and_fills_gaps() -> None:
     assert merged.countries == ["United States"]
     assert merged.budget_amount == 100_000_000.0
     assert merged.production_companies == ["Syncopy"]
-    assert merged.data_source == "wikidata_wikipedia"
+    assert merged.data_source == "wikidata_wikipedia+tmdb_fallback"
+    assert merged.supports_as_of is False
+    assert merged.field_provenance["plot_summary"] == "wikidata_wikipedia"
+    assert merged.field_provenance["budget_amount"] == "tmdb_fallback"
+    assert merged.field_provenance["production_companies"] == "tmdb_fallback"
 
 
 def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -> None:
     class PrimaryStubSource:
         name = "primary_stub"
+        supports_as_of = True
 
         def is_enabled(self) -> bool:
             return True
@@ -431,10 +440,12 @@ def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -
                 wikidata_id="Q123",
                 as_of_date=query.as_of_date,
                 countries=["Vietnam"],
+                data_source="primary_stub",
             )
 
     class CustomOmdbExtensionSource:
         name = "custom_omdb"
+        supports_as_of = True
 
         def is_enabled(self) -> bool:
             return True
@@ -453,11 +464,10 @@ def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -
                 budget_amount=5_000_000.0,
                 plot_summary="Filled by newly plugged extension source.",
                 countries=["Should Not Overwrite"],
+                data_source="custom_omdb",
             )
 
-    pipeline = EnrichmentPipeline(
-        sources=[PrimaryStubSource(), CustomOmdbExtensionSource()]
-    )
+    pipeline = EnrichmentPipeline(sources=[PrimaryStubSource(), CustomOmdbExtensionSource()])
     conn = duckdb.connect(":memory:")
     try:
         ensure_schema(conn)
@@ -473,6 +483,7 @@ def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -
             pipeline=pipeline,
         )
         assert stats["has_budget"] == 1
+        assert stats["coverage_by_source"] == {"custom_omdb": 1, "primary_stub": 1}
 
         # And works transparently via on-demand cache/live path
         ondemand_res = fetch_movie_ondemand(
@@ -484,5 +495,97 @@ def test_pipeline_accepts_custom_source_without_modifying_core(tmp_path: Path) -
         assert ondemand_res["budget_amount"] == 5_000_000.0
         assert ondemand_res["countries"] == ["Vietnam"]
         assert ondemand_res["plot_summary"] == "Filled by newly plugged extension source."
+    finally:
+        conn.close()
+
+
+def test_source_registry_and_fault_isolation_batch_and_ondemand(tmp_path: Path) -> None:
+    """[ADR-0001][Registry-FaultIsolation] Registry builds custom sources & isolates HTTP errors."""
+
+    class _FailingBatch:
+        name = "failing_batch"
+        supports_as_of = True
+
+        def is_enabled(self) -> bool:
+            return True
+
+        def fetch_batch(self, queries: list[MovieQuery]) -> dict[str, WikiMovieRecord]:
+            _ = queries
+            raise httpx.ConnectTimeout("simulated batch timeout")
+
+    class _HealthySingle:
+        name = "healthy_ext"
+        supports_as_of = True
+
+        def is_enabled(self) -> bool:
+            return True
+
+        def fetch_one(
+            self,
+            query: MovieQuery,
+            current: WikiMovieRecord | None = None,
+        ) -> WikiMovieRecord | None:
+            _ = current
+            if not query.tconst:
+                return None
+            return WikiMovieRecord(
+                tconst=query.tconst,
+                as_of_date=query.as_of_date,
+                budget_amount=15_000_000.0,
+                budget_currency="USD",
+                data_source="healthy_ext",
+            )
+
+    registry = SourceRegistry()
+    registry.register("failing_batch", lambda **_kw: _FailingBatch())
+    registry.register("healthy_ext", lambda **_kw: _HealthySingle())
+
+    pipeline = build_default_pipeline(
+        enabled_sources=["failing_batch", "healthy_ext"],
+        registry=registry,
+    )
+    query = MovieQuery(tconst="tt8880001", as_of_date=date(2024, 6, 1))
+
+    batch_recs, batch_errs = pipeline.enrich_batch([query])
+    assert batch_errs == 1
+    assert pipeline.last_errors_by_source == {"failing_batch": 1}
+    assert batch_recs["tt8880001"].budget_amount == 15_000_000.0
+
+    one_rec = pipeline.enrich_one(query)
+    assert one_rec is not None
+    assert one_rec.budget_amount == 15_000_000.0
+    assert pipeline.last_errors_by_source == {"failing_batch": 1}
+
+    # Verify per-source backfill does NOT skip movies already present in wiki_revisions
+    conn = duckdb.connect(":memory:")
+    try:
+        ensure_schema(conn)
+        conn.execute(
+            "INSERT INTO movies_raw (tconst, primary_title, start_year) "
+            "VALUES ('tt8880001', 'Existing Wiki Film', 2024)"
+        )
+        conn.execute(
+            "INSERT INTO wiki_revisions (tconst, wikidata_id, as_of_date) "
+            "VALUES ('tt8880001', 'Q888', DATE '2024-12-31')"
+        )
+        stats = run_full_batch_crawl(
+            conn,
+            report_path=tmp_path / "backfill.json",
+            pipeline=EnrichmentPipeline(sources=[_HealthySingle()]),
+            source_name="healthy_ext",
+        )
+        assert stats["already_crawled_skipped"] == 0
+        assert stats["newly_processed"] == 1
+        assert stats["coverage_by_source"]["healthy_ext"] == 1
+
+        # Second run with same source_name skips it cleanly
+        stats2 = run_full_batch_crawl(
+            conn,
+            report_path=tmp_path / "backfill2.json",
+            pipeline=EnrichmentPipeline(sources=[_HealthySingle()]),
+            source_name="healthy_ext",
+        )
+        assert stats2["already_crawled_skipped"] == 1
+        assert stats2["newly_processed"] == 0
     finally:
         conn.close()

@@ -284,13 +284,14 @@ def test_sklearn_fit_transform_separation_no_disk_side_effects_and_val_isolation
             atol=1e-12,
         )
 
-        # fit_transform(train_df) must match fit(train_df).transform(train_df)
+        # fit_transform(train_df) must match fit(train_df).transform(train_df) with 1 encode pass
+        single_pass_enc = FakePlotEncoder()
         t_alt = FeatureTransformer(
             processed_dir=tmp_path / "p2",
             models_dir=tmp_path / "m2",
             reports_dir=tmp_path / "r2",
             n_pca_components=4,
-            encoder=FakePlotEncoder(),
+            encoder=single_pass_enc,
         )
         pd.testing.assert_frame_equal(
             transformer.transform(train_df),
@@ -298,6 +299,7 @@ def test_sklearn_fit_transform_separation_no_disk_side_effects_and_val_isolation
             check_exact=False,
             atol=1e-12,
         )
+        assert single_pass_enc.call_count == 1
     finally:
         conn.close()
 
@@ -337,3 +339,54 @@ def test_transform_empty_dataframe_returns_valid_contract_schema(tmp_path: Path)
     for col in expected_cols:
         expected_dtype = np.dtype("float64") if col in float_cols else np.dtype("int64")
         assert empty_x[col].dtype == expected_dtype
+
+
+def test_feature_transformer_accepts_custom_feature_block_without_core_edits(
+    tmp_path: Path,
+) -> None:
+    """[ADR-0001][OCP-FeatureBlock] Plugging a custom FeatureBlock works across batch & single."""
+
+    class _TitleWordCountBlock:
+        name = "title_word_count"
+        output_columns = ("ext_title_word_count",)
+
+        def fit(
+            self, df: pd.DataFrame, *, train_mask: pd.Series | None = None
+        ) -> "_TitleWordCountBlock":
+            _ = (df, train_mask)
+            return self
+
+        def transform(self, df: pd.DataFrame) -> pd.DataFrame:
+            titles = df["primary_title"] if "primary_title" in df.columns else df.get("title")
+            counts = [
+                float(len(str(t).split())) if t is not None and not pd.isna(t) else 0.0
+                for t in (titles.tolist() if titles is not None else [None] * len(df))
+            ]
+            return pd.DataFrame({"ext_title_word_count": counts}, index=df.index)
+
+    conn = seed_transformer_db()
+    try:
+        transformer = FeatureTransformer(
+            processed_dir=tmp_path / "processed",
+            models_dir=tmp_path / "models",
+            reports_dir=tmp_path / "reports",
+            n_pca_components=4,
+            encoder=FakePlotEncoder(),
+            extra_blocks=[_TitleWordCountBlock()],
+        )
+        batch_df = transformer.fit_transform_batch(conn)
+        single_x = transformer.transform_single_movie(make_single_val_movie(), conn)
+        batch_x = extract_feature_matrix(batch_df)
+
+        assert "ext_title_word_count" in batch_x.columns
+        assert list(single_x.columns) == list(batch_x.columns)
+        val_row_x = batch_x.loc[batch_df["tconst"] == "tt_val_2024"].reset_index(drop=True)
+        assert float(val_row_x.loc[0, "ext_title_word_count"]) == 2.0
+        pd.testing.assert_frame_equal(
+            single_x.reset_index(drop=True),
+            val_row_x,
+            check_exact=False,
+            atol=1e-12,
+        )
+    finally:
+        conn.close()

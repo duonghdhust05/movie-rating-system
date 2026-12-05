@@ -1,9 +1,10 @@
 """FeatureTransformer chuan sklearn fit/transform dung chung cho Train (TV3) & API (TV5) - TV2."""
 
 import json
+from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 import pandas as pd
@@ -29,6 +30,7 @@ from movierating.preparation.history_features import (
 )
 from movierating.preparation.matching import export_fuzzy_audit_sample, match_imdb_and_wiki
 from movierating.preparation.text_features import (
+    build_plot_embeddings,
     fit_plot_pca,
     load_pca_model,
     save_pca_model,
@@ -85,7 +87,22 @@ FLOAT_BASE_COLUMNS: frozenset[str] = frozenset(
 )
 
 
-def build_feature_column_order(n_pca_components: int) -> list[str]:
+@runtime_checkable
+class FeatureBlock(Protocol):
+    """O cam chuan OCP cho nhom dac trung moi tu nguon du lieu moi (ADR-0001)."""
+
+    name: str
+    output_columns: tuple[str, ...]
+
+    def fit(self, df: pd.DataFrame, *, train_mask: pd.Series | None = None) -> "FeatureBlock": ...
+
+    def transform(self, df: pd.DataFrame) -> pd.DataFrame: ...
+
+
+def build_feature_column_order(
+    n_pca_components: int,
+    extra_columns: Sequence[str] = (),
+) -> list[str]:
     """Tra ve danh sach va thu tu cot chuan cho ma tran dac trung X."""
     return [
         "runtime_minutes",
@@ -99,6 +116,7 @@ def build_feature_column_order(n_pca_components: int) -> list[str]:
         *HISTORY_COLUMNS,
         "plot_char_len",
         *(f"plot_emb_{i}" for i in range(n_pca_components)),
+        *extra_columns,
     ]
 
 
@@ -293,9 +311,12 @@ def _build_static_features_frame(df: pd.DataFrame) -> pd.DataFrame:
 def _align_and_cast_feature_frame(
     df: pd.DataFrame,
     n_pca_components: int,
+    extra_columns: Sequence[str] = (),
 ) -> pd.DataFrame:
-    ordered_cols = build_feature_column_order(n_pca_components)
-    float_cols = FLOAT_BASE_COLUMNS | {f"plot_emb_{i}" for i in range(n_pca_components)}
+    ordered_cols = build_feature_column_order(n_pca_components, extra_columns=extra_columns)
+    float_cols = (
+        FLOAT_BASE_COLUMNS | {f"plot_emb_{i}" for i in range(n_pca_components)} | set(extra_columns)
+    )
 
     data: dict[str, Any] = {}
     n = len(df)
@@ -473,6 +494,7 @@ class FeatureTransformer:
         n_pca_components: int = 16,
         min_num_votes: int | None = None,
         encoder: Any | None = None,
+        extra_blocks: Sequence[FeatureBlock] = (),
     ) -> None:
         self.processed_dir = processed_dir or settings.PROCESSED_DIR
         self.models_dir = models_dir or settings.MODELS_DIR
@@ -480,9 +502,16 @@ class FeatureTransformer:
         self.n_pca_components = n_pca_components
         self.min_num_votes = settings.MIN_NUM_VOTES if min_num_votes is None else min_num_votes
         self.encoder = encoder
+        self.extra_blocks: tuple[FeatureBlock, ...] = tuple(extra_blocks)
         self._pca_model: Any | None = None
         self._people_history: pd.DataFrame | None = None
         self._is_fitted: bool = False
+
+    def _extra_column_names(self) -> tuple[str, ...]:
+        cols: list[str] = []
+        for block in self.extra_blocks:
+            cols.extend(block.output_columns)
+        return tuple(cols)
 
     def fit(
         self,
@@ -491,7 +520,7 @@ class FeatureTransformer:
         people_history: pd.DataFrame | None = None,
         train_mask: pd.Series | None = None,
     ) -> "FeatureTransformer":
-        """Hoc state (PCA + people_history) thuan in-memory tren tap train, khong ghi dia."""
+        """Hoc state (PCA + extra FeatureBlocks + people_history) thuan in-memory."""
         if not isinstance(df, pd.DataFrame):
             raise ValueError("df must be a pandas DataFrame")
 
@@ -501,10 +530,40 @@ class FeatureTransformer:
             train_mask=train_mask,
             encoder=self.encoder,
         )
+        for block in self.extra_blocks:
+            block.fit(df, train_mask=train_mask)
         if people_history is not None:
             self._people_history = people_history.copy()
         self._is_fitted = True
         return self
+
+    def _assemble_features(
+        self,
+        df: pd.DataFrame,
+        *,
+        people_history: pd.DataFrame | None,
+        text_df: pd.DataFrame,
+        n_comp: int,
+    ) -> pd.DataFrame:
+        static_df = _build_static_features_frame(df)
+        active_history = people_history if people_history is not None else self._people_history
+        history_df = _extract_history_frame(
+            df,
+            people_history=active_history,
+            min_num_votes=self.min_num_votes,
+        )
+        parts = [static_df, history_df, text_df]
+        for block in self.extra_blocks:
+            block_df = block.transform(df)
+            block_df.index = df.index
+            parts.append(block_df)
+
+        raw_x = pd.concat(parts, axis=1)
+        return _align_and_cast_feature_frame(
+            raw_x,
+            n_pca_components=n_comp,
+            extra_columns=self._extra_column_names(),
+        )
 
     def transform(
         self,
@@ -521,20 +580,18 @@ class FeatureTransformer:
 
         if df.empty:
             return _align_and_cast_feature_frame(
-                pd.DataFrame(index=df.index), n_pca_components=n_comp
+                pd.DataFrame(index=df.index),
+                n_pca_components=n_comp,
+                extra_columns=self._extra_column_names(),
             )
 
-        static_df = _build_static_features_frame(df)
-        active_history = people_history if people_history is not None else self._people_history
-        history_df = _extract_history_frame(
-            df,
-            people_history=active_history,
-            min_num_votes=self.min_num_votes,
-        )
         text_df = transform_plot_embeddings(df, pca_model, encoder=self.encoder)
-
-        raw_x = pd.concat([static_df, history_df, text_df], axis=1)
-        return _align_and_cast_feature_frame(raw_x, n_pca_components=n_comp)
+        return self._assemble_features(
+            df,
+            people_history=people_history,
+            text_df=text_df,
+            n_comp=n_comp,
+        )
 
     def fit_transform(
         self,
@@ -543,12 +600,30 @@ class FeatureTransformer:
         people_history: pd.DataFrame | None = None,
         train_mask: pd.Series | None = None,
     ) -> pd.DataFrame:
-        """Sklearn-style in-memory fit() + transform() voi zero disk side-effects."""
-        return self.fit(
+        """Sklearn-style in-memory fit() + transform() (single-pass text encode, 0 disk I/O)."""
+        if not isinstance(df, pd.DataFrame):
+            raise ValueError("df must be a pandas DataFrame")
+
+        text_df, pca_model = build_plot_embeddings(
+            df,
+            n_components=self.n_pca_components,
+            train_mask=train_mask,
+            encoder=self.encoder,
+        )
+        self._pca_model = pca_model
+        for block in self.extra_blocks:
+            block.fit(df, train_mask=train_mask)
+        if people_history is not None:
+            self._people_history = people_history.copy()
+        self._is_fitted = True
+
+        n_comp = int(getattr(pca_model, "n_components_", self.n_pca_components))
+        return self._assemble_features(
             df,
             people_history=people_history,
-            train_mask=train_mask,
-        ).transform(df, people_history=people_history)
+            text_df=text_df,
+            n_comp=n_comp,
+        )
 
     def save_artifacts(self) -> None:
         """Luu PCA model va people_history_latest ra `models_dir`."""

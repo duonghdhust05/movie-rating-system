@@ -23,7 +23,15 @@ class WikiMovieRecord(BaseModel):
     infobox_json: str | None = None
     data_source: str = Field(
         default="wikidata_wikipedia",
-        description="Nguon du lieu (wikidata_wikipedia | tmdb_fallback).",
+        description="Nguon du lieu (wikidata_wikipedia | tmdb_fallback | ket hop).",
+    )
+    supports_as_of: bool = Field(
+        default=True,
+        description="True neu ban ghi duoc thu thap dung moc as_of_date (chong leakage).",
+    )
+    field_provenance: dict[str, str] = Field(
+        default_factory=dict,
+        description="Anh xa ten truong -> ten nguon cung cap gia tri do (ADR-0001).",
     )
 
     @field_validator("tconst")
@@ -32,6 +40,36 @@ class WikiMovieRecord(BaseModel):
         if not value.startswith("tt") or len(value) < 4:
             raise ValueError("tconst phai bat dau bang 'tt' (vi du: tt0499549)")
         return value
+
+
+class SourceEnrichmentRecord(BaseModel):
+    """Ban ghi Bronze doc lap theo tung nguon (khong ep bat buoc tconst) theo ADR-0001."""
+
+    source_name: str = Field(
+        ..., min_length=1, description="Ten nguon du lieu (vd wikidata, tmdb)."
+    )
+    source_record_id: str = Field(..., min_length=1, description="Khoa ban ghi tai nguon goc.")
+    tconst_hint: str | None = Field(
+        default=None,
+        description="Ma IMDb tt... neu nguon co san; cho phep None de TV2 match fuzzy.",
+    )
+    title: str | None = None
+    release_year: int | None = Field(default=None, ge=1800, le=2100)
+    as_of_date: date
+    supports_as_of: bool = False
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("tconst_hint")
+    @classmethod
+    def validate_tconst_hint(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        if not stripped.startswith("tt") or len(stripped) < 4:
+            raise ValueError("tconst_hint phai bat dau bang 'tt' hoac None")
+        return stripped
 
 
 class ConfidenceInterval(BaseModel):
