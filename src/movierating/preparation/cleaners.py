@@ -246,34 +246,31 @@ def clean_runtime(runtime_minutes: int | float | None) -> int | None:
     return rounded
 
 
-def parse_string_list(raw: str | list[str] | tuple[str, ...] | None) -> list[str]:
-    """Chuan hoa chuoi JSON list, chuoi phan tach dau phay, hoac list/tuple thanh list[str]."""
+def _extract_raw_tokens(raw: str | list[str] | tuple[str, ...] | None) -> list[object]:
+    """Extract raw candidate elements from list/tuple, JSON array string, or CSV string."""
     if raw is None:
         return []
-
-    candidates: list[object]
     if isinstance(raw, list | tuple):
-        candidates = list(raw)
-    elif isinstance(raw, str):
-        text = raw.strip()
-        if not text or text == r"\N":
-            return []
-        if text.startswith("["):
-            try:
-                parsed = json.loads(text)
-            except json.JSONDecodeError:
-                return []
-            if not isinstance(parsed, list):
-                return []
-            candidates = parsed
-        else:
-            candidates = text.split(",")
-    else:
+        return list(raw)
+    if not isinstance(raw, str):
         return []
+    text = raw.strip()
+    if not text or text == r"\N":
+        return []
+    if not text.startswith("["):
+        return text.split(",")
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    return parsed if isinstance(parsed, list) else []
 
+
+def parse_string_list(raw: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Chuan hoa chuoi JSON list, chuoi phan tach dau phay, hoac list/tuple thanh list[str]."""
     seen: set[str] = set()
     cleaned: list[str] = []
-    for item in candidates:
+    for item in _extract_raw_tokens(raw):
         if item is None:
             continue
         val = str(item).strip()

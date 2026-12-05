@@ -125,6 +125,24 @@ def _parse_int_year(value: Any) -> int | None:
     return None
 
 
+def _extract_year_from_title(raw_title: object) -> int | None:
+    title = _clean_str(raw_title)
+    if title is None:
+        return None
+    title_match = _TITLE_YEAR_RE.search(title)
+    return _parse_int_year(title_match.group(1)) if title_match is not None else None
+
+
+def _extract_year_from_as_of(as_of: object) -> int | None:
+    if isinstance(as_of, date | datetime | pd.Timestamp):
+        return _parse_int_year(as_of.year)
+    as_of_str = _clean_str(as_of)
+    if as_of_str is None:
+        return None
+    iso_match = _ISO_YEAR_RE.match(as_of_str)
+    return _parse_int_year(iso_match.group(1)) if iso_match is not None else None
+
+
 def _extract_source_year(
     row: dict[str, Any],
     *,
@@ -132,35 +150,18 @@ def _extract_source_year(
     year_col: str | None,
 ) -> int | None:
     """Extract release year from source record (year_col -> start/release -> title -> as_of)."""
-    candidate_keys: list[str] = []
-    if year_col:
-        candidate_keys.append(year_col)
-    for fallback_key in ("start_year", "release_year"):
-        if fallback_key not in candidate_keys:
-            candidate_keys.append(fallback_key)
-
+    candidate_keys = dict.fromkeys(
+        ([year_col] if year_col else []) + ["start_year", "release_year"]
+    )
     for key in candidate_keys:
         parsed = _parse_int_year(row.get(key))
         if parsed is not None:
             return parsed
 
-    raw_title = _clean_str(row.get(title_col))
-    if raw_title is not None:
-        title_match = _TITLE_YEAR_RE.search(raw_title)
-        if title_match is not None:
-            parsed = _parse_int_year(title_match.group(1))
-            if parsed is not None:
-                return parsed
-
-    as_of = row.get("as_of_date")
-    if isinstance(as_of, date | datetime | pd.Timestamp):
-        return _parse_int_year(as_of.year)
-    as_of_str = _clean_str(as_of)
-    if as_of_str is not None:
-        iso_match = _ISO_YEAR_RE.match(as_of_str)
-        if iso_match is not None:
-            return _parse_int_year(iso_match.group(1))
-    return None
+    title_year = _extract_year_from_title(row.get(title_col))
+    if title_year is not None:
+        return title_year
+    return _extract_year_from_as_of(row.get("as_of_date"))
 
 
 def _row_completeness_key(
