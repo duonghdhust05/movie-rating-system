@@ -1,6 +1,8 @@
 """FeatureTransformer chuan sklearn fit/transform dung chung cho Train (TV3) & API (TV5) - TV2."""
 
+import argparse
 import json
+import logging
 from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
@@ -10,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from movierating.config import settings
+from movierating.preparation.akas_features import ImdbAkasFeatureBlock
 from movierating.preparation.cleaners import (
     FX_TO_USD,
     IMDB_GENRES,
@@ -21,6 +24,7 @@ from movierating.preparation.cleaners import (
 from movierating.preparation.cohort import (
     assert_no_forbidden_columns,
     assign_temporal_split,
+    extract_feature_matrix,
     filter_valid_cohort,
 )
 from movierating.preparation.history_features import (
@@ -36,6 +40,8 @@ from movierating.preparation.text_features import (
     save_pca_model,
     transform_plot_embeddings,
 )
+from movierating.preparation.wikidata_extended_features import WikidataExtendedFeatureBlock
+from movierating.storage.db import get_connection
 
 TOP_COUNTRIES: tuple[str, ...] = (
     "United States",
@@ -827,3 +833,100 @@ class FeatureTransformer:
 
         single_row = {**raw_movie, **hist_feats}
         return self.transform(pd.DataFrame([single_row]))
+
+
+def build_clean_extra_blocks(
+    db_conn: Any,
+    *,
+    include_wikidata_extended: bool = True,
+    include_imdb_akas: bool = True,
+) -> list[FeatureBlock]:
+    """Khoi tao bo FeatureBlock sach mac dinh cho CLI rebuild (WD 19 cot + AKAs 7 cot)."""
+    blocks: list[FeatureBlock] = []
+    if include_wikidata_extended:
+        blocks.append(
+            WikidataExtendedFeatureBlock.from_db(
+                db_conn,
+                include_distributor_features=False,
+            )
+        )
+    if include_imdb_akas:
+        blocks.append(
+            ImdbAkasFeatureBlock.from_db(
+                db_conn,
+                include_count_features=False,
+            )
+        )
+    return blocks
+
+
+def write_feature_schema_artifact(
+    feature_table: pd.DataFrame,
+    *,
+    out_path: Path,
+    extra_blocks: Sequence[FeatureBlock] = (),
+    n_pca_components: int = 16,
+) -> dict[str, Any]:
+    """Luu schema chuan (`feature_schema.json`) de dong bo TV2 -> TV3/TV5."""
+    feature_cols = list(extract_feature_matrix(feature_table).columns)
+    schema_payload: dict[str, Any] = {
+        "n_rows": int(len(feature_table)),
+        "n_features": int(len(feature_cols)),
+        "n_pca_components": int(n_pca_components),
+        "metadata_columns": list(METADATA_COLUMNS),
+        "feature_columns": feature_cols,
+        "extra_blocks": [
+            {"name": block.name, "columns": list(block.output_columns)} for block in extra_blocks
+        ],
+        "dtypes": {col: str(feature_table[col].dtype) for col in feature_table.columns},
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(schema_payload, indent=2), encoding="utf-8")
+    return schema_payload
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI rebuild `feature_table.parquet`, `feature_schema.json`, PCA & people_history."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    parser = argparse.ArgumentParser(
+        description="Rebuild full feature_table.parquet with clean extra FeatureBlocks (TV2)."
+    )
+    parser.add_argument("--db-url", type=str, default=None, help="DuckDB URL/path override.")
+    parser.add_argument("--n-pca-components", type=int, default=16)
+    parser.add_argument("--no-wikidata-extended", action="store_true")
+    parser.add_argument("--no-imdb-akas", action="store_true")
+    args = parser.parse_args(argv)
+
+    conn = get_connection(args.db_url)
+    try:
+        extra_blocks = build_clean_extra_blocks(
+            conn,
+            include_wikidata_extended=not args.no_wikidata_extended,
+            include_imdb_akas=not args.no_imdb_akas,
+        )
+        transformer = FeatureTransformer(
+            n_pca_components=args.n_pca_components,
+            extra_blocks=extra_blocks,
+        )
+        feature_table = transformer.fit_transform_batch(conn)
+        schema = write_feature_schema_artifact(
+            feature_table,
+            out_path=transformer.processed_dir / "feature_schema.json",
+            extra_blocks=extra_blocks,
+            n_pca_components=args.n_pca_components,
+        )
+        logging.getLogger(__name__).info(
+            "Rebuilt feature_table.parquet: rows=%d, n_features=%d, extra_blocks=%s",
+            schema["n_rows"],
+            schema["n_features"],
+            [b["name"] for b in schema["extra_blocks"]],
+        )
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

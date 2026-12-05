@@ -1,5 +1,5 @@
 {
-  "label": "after_multi_source_adr0001",
+  "label": "after_full_backfill_54k",
   "recorded_at": "2026-12-05",
   "axis1_architecture_complexity": {
     "c901_warnings_tv1": 0,
@@ -26,8 +26,8 @@
   "axis4_performance_and_resilience": {
     "rows": 2000,
     "n_features": 58,
-    "batch_sec": 0.811,
-    "single_ms": 61.34,
+    "batch_sec": 0.4258,
+    "single_ms": 28.2,
     "zero_inf": true,
     "budget_fill_rate": 1.0,
     "runtime_fill_rate": 1.0,
