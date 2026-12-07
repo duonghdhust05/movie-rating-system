@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+import joblib
 import numpy as np
 import pandas as pd
 
@@ -28,9 +29,9 @@ from movierating.preparation.cohort import (
     filter_valid_cohort,
 )
 from movierating.preparation.history_features import (
+    PeopleHistoryIndex,
     compute_cast_history_asof,
     compute_director_history_asof,
-    lookup_people_history_asof,
 )
 from movierating.preparation.matching import export_fuzzy_audit_sample, match_imdb_and_wiki
 from movierating.preparation.text_features import (
@@ -347,16 +348,25 @@ def _align_and_cast_feature_frame(
         if col in df.columns:
             series = df[col]
             if col in float_cols:
-                data[col] = pd.to_numeric(series, errors="coerce").astype("float64")
+                data[col] = (
+                    series.to_numpy(copy=False)
+                    if series.dtype == np.float64
+                    else pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64)
+                )
             else:
-                data[col] = pd.to_numeric(series, errors="coerce").fillna(0).astype("int64")
+                data[col] = (
+                    series.to_numpy(copy=False)
+                    if series.dtype == np.int64
+                    else pd.to_numeric(series, errors="coerce").fillna(0).to_numpy(dtype=np.int64)
+                )
         else:
-            if col in float_cols:
-                data[col] = pd.Series(np.full(n, np.nan, dtype=np.float64), index=df.index)
-            else:
-                data[col] = pd.Series(np.zeros(n, dtype=np.int64), index=df.index)
+            data[col] = (
+                np.full(n, np.nan, dtype=np.float64)
+                if col in float_cols
+                else np.zeros(n, dtype=np.int64)
+            )
 
-    aligned = pd.DataFrame(data, index=df.index)[ordered_cols]
+    aligned = pd.DataFrame(data, index=df.index)
     assert_no_forbidden_columns(aligned)
     return aligned
 
@@ -528,6 +538,7 @@ class FeatureTransformer:
         self.extra_blocks: tuple[FeatureBlock, ...] = tuple(extra_blocks)
         self._pca_model: Any | None = None
         self._people_history: pd.DataFrame | None = None
+        self._people_history_index: PeopleHistoryIndex | None = None
         self._is_fitted: bool = False
 
     def _extra_column_names(self) -> tuple[str, ...]:
@@ -557,6 +568,7 @@ class FeatureTransformer:
             block.fit(df, train_mask=train_mask)
         if people_history is not None:
             self._people_history = people_history.copy()
+            self._people_history_index = None
         self._is_fitted = True
         return self
 
@@ -638,6 +650,7 @@ class FeatureTransformer:
             block.fit(df, train_mask=train_mask)
         if people_history is not None:
             self._people_history = people_history.copy()
+            self._people_history_index = None
         self._is_fitted = True
 
         n_comp = int(getattr(pca_model, "n_components_", self.n_pca_components))
@@ -649,7 +662,7 @@ class FeatureTransformer:
         )
 
     def save_artifacts(self) -> None:
-        """Luu PCA model va people_history_latest ra `models_dir`."""
+        """Luu PCA model, people_history_latest va RAM index cache ra `models_dir`."""
         if self._pca_model is None:
             raise RuntimeError("Cannot save artifacts before fit(): pca_model is not fitted")
         self.models_dir.mkdir(parents=True, exist_ok=True)
@@ -658,13 +671,43 @@ class FeatureTransformer:
             self._people_history.to_parquet(
                 self.models_dir / "people_history_latest.parquet", index=False
             )
+            self._people_history_index = PeopleHistoryIndex.from_dataframe(
+                self._people_history,
+                min_num_votes=self.min_num_votes,
+            )
+            joblib.dump(
+                self._people_history_index,
+                self.models_dir / "people_history_index.joblib",
+            )
 
-    def load_artifacts(self) -> "FeatureTransformer":
-        """Nap PCA model va people_history_latest tu `models_dir`."""
-        self._pca_model = load_pca_model(self.models_dir / "pca_model.joblib")
+    def _load_or_build_history_index(self) -> PeopleHistoryIndex | None:
         history_path = self.models_dir / "people_history_latest.parquet"
+        index_path = self.models_dir / "people_history_index.joblib"
+        if index_path.is_file() and (
+            not history_path.is_file() or index_path.stat().st_mtime >= history_path.stat().st_mtime
+        ):
+            cached = joblib.load(index_path)
+            if (
+                isinstance(cached, PeopleHistoryIndex)
+                and cached.min_num_votes == self.min_num_votes
+            ):
+                return cached
         if history_path.is_file():
             self._people_history = pd.read_parquet(history_path)
+            return PeopleHistoryIndex.from_dataframe(
+                self._people_history,
+                min_num_votes=self.min_num_votes,
+            )
+        return None
+
+    def load_artifacts(self) -> "FeatureTransformer":
+        """Nap PCA model, people_history_latest va pre-index RAM tu `models_dir`."""
+        self._pca_model = load_pca_model(self.models_dir / "pca_model.joblib")
+        self._people_history_index = self._load_or_build_history_index()
+        for block in self.extra_blocks:
+            ensure_map = getattr(block, "_ensure_lookup_map", None)
+            if callable(ensure_map):
+                ensure_map()
         self._is_fitted = True
         return self
 
@@ -808,6 +851,26 @@ class FeatureTransformer:
             columns=["tconst", "nconst", "ordering", "category", "start_year", "as_of_date"]
         )
 
+    def _ensure_people_history_index(self, db_conn: Any | None) -> PeopleHistoryIndex:
+        if self._people_history_index is not None:
+            return self._people_history_index
+        if self._people_history is not None:
+            self._people_history_index = PeopleHistoryIndex.from_dataframe(
+                self._people_history,
+                min_num_votes=self.min_num_votes,
+            )
+            return self._people_history_index
+        cached = self._load_or_build_history_index()
+        if cached is not None:
+            self._people_history_index = cached
+            return self._people_history_index
+        people_history = self._ensure_people_history(db_conn)
+        self._people_history_index = PeopleHistoryIndex.from_dataframe(
+            people_history,
+            min_num_votes=self.min_num_votes,
+        )
+        return self._people_history_index
+
     def transform_single_movie(
         self,
         raw_movie: dict[str, Any],
@@ -818,17 +881,15 @@ class FeatureTransformer:
             raise ValueError("raw_movie must be a dict matching Raw Data Contract")
 
         self._ensure_pca_model()
-        people_history = self._ensure_people_history(db_conn)
+        history_index = self._ensure_people_history_index(db_conn)
 
         directors, cast = _resolve_movie_credits(raw_movie, db_conn)
         as_of = _resolve_as_of_cutoff(raw_movie)
-        hist_feats = lookup_people_history_asof(
-            people_history,
+        hist_feats = history_index.lookup(
             directors,
             cast,
             as_of=as_of,
             top_k=3,
-            min_num_votes=self.min_num_votes,
         )
 
         single_row = {**raw_movie, **hist_feats}

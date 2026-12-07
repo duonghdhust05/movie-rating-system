@@ -44,6 +44,7 @@ movie-rating-system/
 ├─ models/                           # Model artifacts cục bộ & PCA/people_history (TV2 / TV3 / TV4)
 ├─ docs/
 │  ├─ SRS.md                         # Đặc tả yêu cầu phần mềm chuẩn ISO/IEC/IEEE 29148 (FR/NFR/RTM cả 5 TV)
+│  ├─ FEATURE_DICTIONARY.md          # Từ điển nguồn gốc & lý do thiết kế đủ 92 features cho TV3/TV4
 │  ├─ adr/                           # Architecture Decision Records (ADR-0001: Multi-Source Bronze)
 │  ├─ reports/                       # Báo cáo funnel, scorecard, ablation Val 2024, EDA, SHAP
 │  └─ playbooks/                     # Bộ tài liệu hướng dẫn & WBS chi tiết cho 5 thành viên
@@ -90,6 +91,7 @@ Mỗi thành viên bắt buộc đọc **SRS v1.0**, **Master Guide** và **ADR-
 | Thành viên | Tài liệu chi tiết | Nội dung chính |
 | :--- | :--- | :--- |
 | **Đặc tả yêu cầu (SRS)** | [SRS.md](docs/SRS.md) | Đặc tả chuẩn ISO/IEC/IEEE 29148: 27 FR, 21 NFR định lượng, Interface Contracts, RTM & Release Gates |
+| **Từ điển 92 Features** | [FEATURE_DICTIONARY.md](docs/FEATURE_DICTIONARY.md) | Nguồn gốc, công thức, tỷ lệ phủ thực tế, lý do ML & hướng dẫn Ablation A→E cho 92 features |
 | **Chung cả 5 TV** | [00_MASTER_GUIDE_AND_PRE_WAVE0.md](docs/playbooks/00_MASTER_GUIDE_AND_PRE_WAVE0.md) | Kiến trúc tổng thể, từ điển thuật ngữ, Contracts 7 bảng, WBS & Setup máy |
 | **Kiến trúc đa nguồn** | [ADR-0001](docs/adr/0001-multi-source-ingestion-and-resolution.md) ([Index](docs/adr/README.md)) | Bronze `source_enrichment_raw`, `supports_as_of`, `reconcile_sources`, `FeatureBlock` Protocol |
 | **TV1 (Tran Tien Dung) — Data Engineering** | [TV1_data_engineering.md](docs/playbooks/TV1_data_engineering.md) | IMDb TSV, DB 7 bảng, Wikidata `P345`/`P577`, Wikipedia `as-of t₀`, AKAs, On-demand |

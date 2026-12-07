@@ -1,6 +1,6 @@
 # Playbook TV3 — EDA & Predictive Modeling
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.3 & §5](../SRS.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.3 & §5](../SRS.md) | **Từ điển 92 Features:** [FEATURE_DICTIONARY.md](../FEATURE_DICTIONARY.md)
 > **Nhánh Git gợi ý:** `feat/tv3-eda-modeling`
 > **Thư mục sở hữu:** [src/movierating/modeling/](../../src/movierating/modeling/)
 

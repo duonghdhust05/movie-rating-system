@@ -434,6 +434,182 @@ def _lookup_role_stats(
     return total_count, avg_rating, is_debut
 
 
+def _parse_as_of_cutoff(as_of: date | int) -> date | int:
+    if isinstance(as_of, pd.Timestamp):
+        if pd.isna(as_of):
+            raise ValueError("as_of must not be NaT")
+        return as_of.date()
+    if isinstance(as_of, datetime):
+        return as_of.date()
+    if isinstance(as_of, date):
+        return as_of
+    if not isinstance(as_of, bool) and isinstance(as_of, int):
+        return as_of
+    raise ValueError(f"as_of must be a date or int year, got {as_of!r}")
+
+
+def _build_role_lookup_dict(
+    history_df: pd.DataFrame,
+    *,
+    categories: frozenset[str],
+    has_date_cols: bool,
+    min_votes: int,
+) -> dict[str, list[tuple[float, float]]]:
+    role_df = _filter_by_category(history_df, categories)
+    if role_df.empty:
+        return {}
+
+    deduped = _prepare_deduped_credits_frame(
+        role_df,
+        use_date_mode=has_date_cols,
+        min_votes=min_votes,
+    )
+    if deduped.empty:
+        return {}
+
+    valid = deduped.loc[deduped["time_key"].notna() & deduped["qual_rating"].notna()]
+    if valid.empty:
+        return {}
+
+    index: dict[str, list[tuple[float, float]]] = {}
+    for nconst, time_key, rating in zip(
+        valid["nconst"].tolist(),
+        valid["time_key"].tolist(),
+        valid["qual_rating"].tolist(),
+        strict=True,
+    ):
+        index.setdefault(str(nconst), []).append((float(time_key), float(rating)))
+    return index
+
+
+def _query_role_lookup_dict(
+    role_index: dict[str, list[tuple[float, float]]],
+    target_nconsts: list[str],
+    *,
+    cutoff_key: float,
+    convert_year_to_date: bool,
+) -> tuple[int, float | None, int]:
+    if not target_nconsts or not role_index:
+        return 0, None, 1
+
+    total_count = 0
+    person_means: list[float] = []
+    for nconst in target_nconsts:
+        entries = role_index.get(nconst)
+        if not entries:
+            continue
+        p_sum = 0.0
+        p_cnt = 0
+        for tk, rating in entries:
+            cmp_key = tk * 10_000.0 + 1231.0 if convert_year_to_date else tk
+            if cmp_key < cutoff_key:
+                p_sum += rating
+                p_cnt += 1
+        if p_cnt > 0:
+            total_count += p_cnt
+            person_means.append(p_sum / p_cnt)
+
+    avg_rating = float(sum(person_means) / len(person_means)) if person_means else None
+    is_debut = 1 if total_count == 0 else 0
+    return total_count, avg_rating, is_debut
+
+
+class PeopleHistoryIndex:
+    """Chi muc RAM theo nconst (O(1) lookup) cho serving < 60ms (FR-DP-06 / NFR-PF-01)."""
+
+    def __init__(
+        self,
+        director_index: dict[str, list[tuple[float, float]]],
+        cast_index: dict[str, list[tuple[float, float]]],
+        *,
+        has_date_cols: bool,
+        min_num_votes: int,
+    ) -> None:
+        self._director_index = director_index
+        self._cast_index = cast_index
+        self.has_date_cols = has_date_cols
+        self.min_num_votes = min_num_votes
+
+    @classmethod
+    def from_dataframe(
+        cls,
+        history_df: pd.DataFrame,
+        *,
+        min_num_votes: int | None = None,
+    ) -> "PeopleHistoryIndex":
+        min_votes = _resolve_min_num_votes(min_num_votes)
+        if history_df.empty:
+            return cls({}, {}, has_date_cols=True, min_num_votes=min_votes)
+
+        _validate_history_df(history_df)
+        has_date_cols = "as_of_date" in history_df.columns or "release_date" in history_df.columns
+        director_index = _build_role_lookup_dict(
+            history_df,
+            categories=DIRECTOR_CATEGORIES,
+            has_date_cols=has_date_cols,
+            min_votes=min_votes,
+        )
+        cast_index = _build_role_lookup_dict(
+            history_df,
+            categories=CAST_CATEGORIES,
+            has_date_cols=has_date_cols,
+            min_votes=min_votes,
+        )
+        return cls(
+            director_index,
+            cast_index,
+            has_date_cols=has_date_cols,
+            min_num_votes=min_votes,
+        )
+
+    def lookup(
+        self,
+        director_nconsts: Sequence[str],
+        cast_nconsts: Sequence[str],
+        as_of: date | int,
+        top_k: int = 3,
+    ) -> dict[str, float | int | None]:
+        """Tra cuu lich su dao dien & top-K dien vien strictly < as_of trong O(1)."""
+        valid_top_k = _validate_top_k(top_k)
+        parsed_as_of = _parse_as_of_cutoff(as_of)
+
+        use_date_mode = isinstance(parsed_as_of, date) or self.has_date_cols
+        if use_date_mode:
+            cutoff_date = (
+                parsed_as_of if isinstance(parsed_as_of, date) else date(parsed_as_of, 1, 1)
+            )
+            cutoff_key = float(
+                cutoff_date.year * 10_000 + cutoff_date.month * 100 + cutoff_date.day
+            )
+        else:
+            cutoff_key = float(parsed_as_of)
+
+        convert_year_to_date = use_date_mode and not self.has_date_cols
+        clean_directors = _normalize_nconst_sequence(director_nconsts)
+        clean_cast = _normalize_nconst_sequence(cast_nconsts)[:valid_top_k]
+
+        dir_count, dir_avg, dir_debut = _query_role_lookup_dict(
+            self._director_index,
+            clean_directors,
+            cutoff_key=cutoff_key,
+            convert_year_to_date=convert_year_to_date,
+        )
+        cast_count, cast_avg, cast_debut = _query_role_lookup_dict(
+            self._cast_index,
+            clean_cast,
+            cutoff_key=cutoff_key,
+            convert_year_to_date=convert_year_to_date,
+        )
+        return {
+            "director_prev_movies_count": dir_count,
+            "director_prev_avg_rating": dir_avg,
+            "is_debut_director": dir_debut,
+            "cast_top3_prev_movies_sum": cast_count,
+            "cast_top3_prev_avg_rating": cast_avg,
+            "is_debut_cast": cast_debut,
+        }
+
+
 def lookup_people_history_asof(
     history_df: pd.DataFrame,
     director_nconsts: Sequence[str],
@@ -445,20 +621,7 @@ def lookup_people_history_asof(
     """Tra cuu lich su dao dien va top-K dien vien strictly < as_of cho 1 phim moi."""
     valid_top_k = _validate_top_k(top_k)
     min_votes = _resolve_min_num_votes(min_num_votes)
-
-    parsed_as_of: date | int
-    if isinstance(as_of, pd.Timestamp):
-        if pd.isna(as_of):
-            raise ValueError("as_of must not be NaT")
-        parsed_as_of = as_of.date()
-    elif isinstance(as_of, datetime):
-        parsed_as_of = as_of.date()
-    elif isinstance(as_of, date):
-        parsed_as_of = as_of
-    elif not isinstance(as_of, bool) and isinstance(as_of, int):
-        parsed_as_of = as_of
-    else:
-        raise ValueError(f"as_of must be a date or int year, got {as_of!r}")
+    parsed_as_of = _parse_as_of_cutoff(as_of)
 
     if not history_df.empty:
         _validate_history_df(history_df)

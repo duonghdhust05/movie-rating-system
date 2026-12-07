@@ -10,6 +10,7 @@ import pytest
 from movierating.config import FORBIDDEN_LEAKAGE_COLUMNS
 from movierating.preparation.cohort import extract_feature_matrix
 from movierating.preparation.history_features import (
+    PeopleHistoryIndex,
     compute_cast_history_asof,
     compute_director_history_asof,
     lookup_people_history_asof,
@@ -390,3 +391,133 @@ def test_feature_transformer_accepts_custom_feature_block_without_core_edits(
         )
     finally:
         conn.close()
+
+
+def test_people_history_index_matches_dataframe_lookup_and_persists(tmp_path: Path) -> None:
+    """[FR-DP-06][NFR-PF-01] Pre-indexed RAM PeopleHistoryIndex matches DataFrame lookup."""
+    date_df = pd.DataFrame(
+        [
+            {
+                "tconst": "tt1",
+                "nconst": "nm_d1",
+                "category": "director",
+                "ordering": 1,
+                "as_of_date": "2020-05-01",
+                "start_year": 2020,
+                "average_rating": 7.0,
+                "num_votes": 500,
+            },
+            {
+                "tconst": "tt2",
+                "nconst": "nm_d1",
+                "category": "director",
+                "ordering": 1,
+                "as_of_date": "2022-03-10",
+                "start_year": 2022,
+                "average_rating": 9.0,
+                "num_votes": 500,
+            },
+            {
+                "tconst": "tt2",
+                "nconst": "nm_d1",
+                "category": "director",
+                "ordering": 2,
+                "as_of_date": "2022-03-10",
+                "start_year": 2022,
+                "average_rating": 9.0,
+                "num_votes": 500,
+            },
+            {
+                "tconst": "tt3",
+                "nconst": "nm_a1",
+                "category": "actor",
+                "ordering": 1,
+                "as_of_date": "2021-06-01",
+                "start_year": 2021,
+                "average_rating": 8.2,
+                "num_votes": 500,
+            },
+            {
+                "tconst": "tt4",
+                "nconst": "nm_d1",
+                "category": "director",
+                "ordering": 1,
+                "as_of_date": "2025-01-01",
+                "start_year": 2025,
+                "average_rating": 2.0,
+                "num_votes": 500,
+            },
+        ]
+    )
+    year_only_df = date_df.drop(columns=["as_of_date"])
+
+    for frame in (date_df, year_only_df):
+        idx = PeopleHistoryIndex.from_dataframe(frame, min_num_votes=100)
+        for cutoff in (date(2022, 11, 15), 2022):
+            expected = lookup_people_history_asof(
+                frame, ["nm_d1"], ["nm_a1", "nm_unknown"], as_of=cutoff, top_k=3, min_num_votes=100
+            )
+            actual = idx.lookup(["nm_d1"], ["nm_a1", "nm_unknown"], as_of=cutoff, top_k=3)
+            assert actual == expected
+            debut_exp = lookup_people_history_asof(
+                frame, ["nm_new"], ["nm_new2"], as_of=cutoff, top_k=3, min_num_votes=100
+            )
+            assert idx.lookup(["nm_new"], ["nm_new2"], as_of=cutoff, top_k=3) == debut_exp
+
+    # Verify save_artifacts persists people_history_index.joblib & load_artifacts uses it
+    conn = seed_transformer_db()
+    try:
+        enc = FakePlotEncoder()
+        t1 = FeatureTransformer(
+            processed_dir=tmp_path / "processed",
+            models_dir=tmp_path / "models",
+            reports_dir=tmp_path / "reports",
+            n_pca_components=4,
+            encoder=enc,
+        )
+        t1.fit_transform_batch(conn)
+        assert (tmp_path / "models" / "people_history_index.joblib").is_file()
+
+        t2 = FeatureTransformer(
+            models_dir=tmp_path / "models", n_pca_components=4, encoder=enc
+        ).load_artifacts()
+        assert t2._people_history_index is not None
+        pd.testing.assert_frame_equal(
+            t1.transform_single_movie(make_single_val_movie(), conn),
+            t2.transform_single_movie(make_single_val_movie(), conn),
+            check_exact=False,
+            atol=1e-12,
+        )
+    finally:
+        conn.close()
+
+
+def test_people_history_index_lookup_meets_latency_budget_on_50k_credits() -> None:
+    """[NFR-PF-01][RAM-Index-Latency] O(1) lookup on 50k credits completes well under 60ms."""
+    from time import perf_counter
+
+    n = 50_000
+    large_df = pd.DataFrame(
+        {
+            "tconst": [f"tt{i:07d}" for i in range(n)],
+            "nconst": [f"nm{i % 5000:07d}" for i in range(n)],
+            "category": ["director" if i % 4 == 0 else "actor" for i in range(n)],
+            "ordering": [1 + (i % 3) for i in range(n)],
+            "as_of_date": [f"{2015 + (i % 10)}-06-15" for i in range(n)],
+            "start_year": [2015 + (i % 10) for i in range(n)],
+            "average_rating": [5.0 + (i % 40) * 0.1 for i in range(n)],
+            "num_votes": [500] * n,
+        }
+    )
+    idx = PeopleHistoryIndex.from_dataframe(large_df, min_num_votes=100)
+
+    t0 = perf_counter()
+    for _ in range(20):
+        res = idx.lookup(
+            ["nm0000000"], ["nm0000001", "nm0000002", "nm0000003"], as_of=date(2024, 1, 1)
+        )
+    avg_ms = ((perf_counter() - t0) / 20.0) * 1000.0
+
+    assert res["director_prev_movies_count"] > 0
+    assert res["cast_top3_prev_movies_sum"] > 0
+    assert avg_ms < 5.0, f"Indexed lookup took {avg_ms:.2f}ms (budget: < 5ms)"
