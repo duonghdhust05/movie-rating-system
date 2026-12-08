@@ -1,8 +1,11 @@
 # Playbook TV2 — Data Preparation & Feature Engineering
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.2 & §5](../SRS.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.2 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md) | **Audit ngưỡng `>= 100`:** [cohort_threshold_report.md](../reports/cohort_threshold_report.md)
 > **Nhánh Git gợi ý:** `feat/tv2-data-prep-features`
 > **Thư mục sở hữu:** [src/movierating/preparation/](../../src/movierating/preparation/)
+>
+> **Cập nhật phạm vi chính thức (2026-12-08 — Kế hoạch 1-Config IMDb 33 Features):**
+> TV2 bàn giao duy nhất bộ **`data/processed/imdb_processed.parquet` / `.csv`** (54,456 dòng × 38 cột = 5 metadata + 33 features IMDb sạch) kèm `imdb_feature_schema.json`, `models/people_history_*`, và báo cáo chứng minh ngưỡng `MIN_NUM_VOTES = 100` ([cohort_threshold_report.md](../reports/cohort_threshold_report.md)). Các module đa nguồn cũ (`matching.py`, `text_features.py`, `akas_features.py`, `wikidata_extended_features.py`) và artifact 92 cột đã được lưu trữ tại `expired/`.
 
 ---
 
@@ -120,8 +123,8 @@ Chạy đầy đủ bộ 3 tầng kiểm định của TV2 (`uv run pytest tests
 | :--- | :--- | :--- | :--- |
 | **Pre-Wave-0 / Wave 1** | `cleaners.py`, `matching.py`, `history_features.py`, Data Funnel nháp | **Hoàn thành** | TV1, TV3 |
 | **Wave 2** | `feature_table.parquet` (`54.456` phim: `42.654` train / `5.056` val / `4.278` test / `2.468` prospective) + `FeatureTransformer` + `data_funnel.json` + 2 `FeatureBlock` plugins sạch + báo cáo Ablation `Val 2024` | **Hoàn thành** | TV3, TV4, TV5 |
-| **Wave 2.5 (Next)** | Rebuild `feature_table.parquet` sau khi TV1 backfill đủ 100% `54.456` phim `wikidata_extended` | **Kế hoạch ngày kế tiếp** | TV3, TV4 |
-| **Wave 3** | Pre-index `people_history_latest.parquet` để `transform_single_movie()` đạt `< 60ms` qua API của TV5 | **Chưa bắt đầu** | TV5 |
+| **Wave 2.5** | Rebuild `feature_table.parquet` (`92` cột sạch) sau khi TV1 backfill đủ 100% `54.456` phim `wikidata_extended` + `docs/FEATURE_DICTIONARY.md` | **Hoàn thành** | TV3, TV4 |
+| **Wave 3** | Pre-index RAM `PeopleHistoryIndex` (`models/people_history_index.joblib`) + fast-path `FeatureBlock`: hạ `transform_single_movie()` từ `1.187 ms` xuống `~66 ms` (`0.08 ms` lookup) | **Hoàn thành** | TV5 |
 
 ---
 

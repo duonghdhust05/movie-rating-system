@@ -1,8 +1,11 @@
 # Playbook TV5 — Backend API, Web UI & System Integration
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.5 & §5](../SRS.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.5 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md)
 > **Nhánh Git gợi ý:** `feat/tv5-api-ui-integration`
 > **Thư mục sở hữu:** [src/movierating/serving/](../../src/movierating/serving/), [ui/app.py](../../ui/app.py), [Dockerfile](../../Dockerfile), [docker-compose.yml](../../docker-compose.yml)
+>
+> **Cập nhật phạm vi chính thức (2026-12-08 — Kế hoạch 1-Config IMDb 33 Features):**
+> API & UI phục vụ trực tiếp pipeline 33 features IMDb sạch (`fetch_movie_ondemand()` từ DuckDB + `FeatureTransformer.transform_single_movie()` 33 cột + model Production từ MLflow của TV3/TV4). Các phiên bản kế hoạch đa nguồn cũ đã được lưu trữ tại `expired/`.
 
 ---
 

@@ -100,6 +100,45 @@ class ImdbAkasFeatureBlock:
             AKAS_OUTPUT_COLUMNS if include_count_features else AKAS_CLEAN_OUTPUT_COLUMNS
         )
         self._lookup_df = lookup_df.drop_duplicates(subset=["tconst"], keep="first").copy()
+        self._lookup_map: dict[str, tuple[float, ...]] | None = None
+
+    def _ensure_lookup_map(self) -> dict[str, tuple[float, ...]]:
+        if self._lookup_map is not None:
+            return self._lookup_map
+        if self._lookup_df.empty:
+            self._lookup_map = {}
+            return self._lookup_map
+        keys = self._lookup_df["tconst"].astype("string").str.strip().tolist()
+        col_arrays = [
+            pd.to_numeric(self._lookup_df[col], errors="coerce").to_numpy(dtype=np.float64)
+            if col in self._lookup_df.columns
+            else np.full(len(self._lookup_df), np.nan, dtype=np.float64)
+            for col in self.output_columns
+        ]
+        self._lookup_map = {
+            str(k): tuple(float(arr[i]) for arr in col_arrays)
+            for i, k in enumerate(keys)
+            if k is not None and not pd.isna(k)
+        }
+        return self._lookup_map
+
+    def _transform_small(self, df: pd.DataFrame) -> pd.DataFrame:
+        lookup_map = self._ensure_lookup_map()
+        missing_idx = self.output_columns.index("is_akas_missing")
+        default_row = [np.nan] * len(self.output_columns)
+        default_row[missing_idx] = 1.0
+        default_tuple = tuple(default_row)
+
+        raw_keys = df["tconst"].tolist()
+        rows = [
+            lookup_map.get(str(k).strip(), default_tuple)
+            if k is not None and not pd.isna(k)
+            else default_tuple
+            for k in raw_keys
+        ]
+        return pd.DataFrame(
+            rows, columns=list(self.output_columns), index=df.index, dtype="float64"
+        )
 
     @classmethod
     def from_db(
@@ -132,6 +171,9 @@ class ImdbAkasFeatureBlock:
             )
             out["is_akas_missing"] = np.ones(n, dtype=np.float64)
             return out
+
+        if n <= 32:
+            return self._transform_small(df)
 
         key_df = pd.DataFrame({"tconst": df["tconst"].astype("string").str.strip()})
         lookup_cols = ["tconst", *[c for c in self.output_columns if c in self._lookup_df.columns]]

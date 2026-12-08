@@ -3,6 +3,9 @@
 > **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.1 & §5](../SRS.md)
 > **Nhánh Git gợi ý:** `feat/tv1-data-engineering`
 > **Thư mục sở hữu:** [src/movierating/storage/](../../src/movierating/storage/) & [src/movierating/ingestion/](../../src/movierating/ingestion/)
+>
+> **Cập nhật phạm vi chính thức (2026-12-08 — Kế hoạch 1-Config IMDb):**
+> TV1 tập trung hoàn toàn vào pipeline IMDb chính chủ (`imdb_tsv.py`, `snapshot_job.py`, `ondemand.py` tra cứu DuckDB) cung cấp đúng 16 trường chuẩn trong `data/sample/TV1_TV2_IMDB_FIELDS.md` (`movies_raw`, `people_raw`, `credits_raw`, `rating_snapshots`). Các connector đa nguồn cũ (`wikidata*`, `wikipedia`, `tmdb`, `imdb_akas`, `batch_runner`, `pipeline`) đã được lưu trữ tại `expired/src/movierating/ingestion/`.
 
 ---
 

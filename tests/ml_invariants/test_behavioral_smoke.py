@@ -1,4 +1,4 @@
-"""Tier 3 Behavioral Eval & Downstream Smoke Checks (Tiny-Batch Overfit, Signal, XAI)."""
+"""Tier 3 Behavioral Eval & Downstream Smoke Checks on 33-Feature IMDb Pipeline."""
 
 from pathlib import Path
 from time import perf_counter
@@ -17,21 +17,19 @@ from movierating.evaluation.xai import build_explainer, explain_single
 from movierating.modeling.train import train_lgbm_baseline
 from movierating.preparation.cohort import extract_feature_matrix
 from movierating.preparation.transformer import FeatureTransformer
-from tests.conftest import FakePlotEncoder, make_single_val_movie, seed_synthetic_signal_db
+from tests.conftest import make_single_val_movie, seed_synthetic_signal_db
 
 pytestmark = [pytest.mark.ml_invariant, pytest.mark.smoke]
 
 
 def test_smoke_feature_pipeline_overfits_tiny_batch_with_lgbm(tmp_path: Path) -> None:
-    """[SMOKE-01][TinyBatch-Overfit-LGBM] Real FeatureTransformer X overfits 48-row signal batch."""
+    """[SMOKE-01][TinyBatch-Overfit-LGBM] Real 33-feature X overfits 48-row signal batch."""
     conn = seed_synthetic_signal_db(n_train=48, seed=42)
     try:
         transformer = FeatureTransformer(
             processed_dir=tmp_path / "processed",
             models_dir=tmp_path / "models",
             reports_dir=tmp_path / "reports",
-            n_pca_components=4,
-            encoder=FakePlotEncoder(),
         )
         feature_table = transformer.fit_transform_batch(conn)
     finally:
@@ -54,10 +52,9 @@ def test_smoke_feature_pipeline_overfits_tiny_batch_with_lgbm(tmp_path: Path) ->
     assert np.isfinite(preds).all(), "Downstream LGBM produced NaN/Inf predictions"
     mean_baseline_mae = float(np.mean(np.abs(y_train - np.mean(y_train))))
     train_mae = float(np.mean(np.abs(y_train - preds)))
-    assert train_mae < 0.25, f"Expected tiny-batch overfit MAE < 0.25, got {train_mae:.4f}"
-    assert train_mae < 0.4 * mean_baseline_mae
+    assert train_mae < 0.30, f"Expected tiny-batch overfit MAE < 0.30, got {train_mae:.4f}"
+    assert train_mae < 0.5 * mean_baseline_mae
 
-    # Serialization round-trip parity
     artifact_path = tmp_path / "smoke_lgbm.joblib"
     joblib.dump(model, artifact_path)
     loaded = joblib.load(artifact_path)
@@ -72,8 +69,6 @@ def test_smoke_feature_pipeline_finite_linear_gradient_and_signal_health(tmp_pat
             processed_dir=tmp_path / "processed",
             models_dir=tmp_path / "models",
             reports_dir=tmp_path / "reports",
-            n_pca_components=4,
-            encoder=FakePlotEncoder(),
         )
         feature_table = transformer.fit_transform_batch(conn)
     finally:
@@ -82,8 +77,7 @@ def test_smoke_feature_pipeline_finite_linear_gradient_and_signal_health(tmp_pat
     X = extract_feature_matrix(feature_table)
     y = feature_table["target_rating"].to_numpy(dtype=np.float64)
 
-    # Core active features must carry real variance (not collapsed to constants)
-    for active_col in ("runtime_minutes", "log_budget_usd", "genre_Drama", "plot_emb_0"):
+    for active_col in ("runtime_minutes", "genre_Drama"):
         assert float(X[active_col].dropna().std()) > 0.0, f"Feature '{active_col}' is constant"
 
     sgd_pipe = Pipeline(
@@ -110,9 +104,8 @@ def test_smoke_feature_pipeline_finite_linear_gradient_and_signal_health(tmp_pat
     ridge_preds = ridge_pipe.predict(X)
     mean_mae = float(np.mean(np.abs(y - np.mean(y))))
     ridge_mae = float(np.mean(np.abs(y - ridge_preds)))
-    assert ridge_mae < 0.35 * mean_mae
+    assert ridge_mae < 0.55 * mean_mae
 
-    # Directional behavioral check: increasing runtime_minutes must increase predicted rating
     base_row = X.iloc[[0]].copy()
     longer_row = base_row.copy()
     longer_row["runtime_minutes"] = float(base_row["runtime_minutes"].iloc[0]) + 60.0
@@ -120,15 +113,13 @@ def test_smoke_feature_pipeline_finite_linear_gradient_and_signal_health(tmp_pat
 
 
 def test_smoke_latency_budget_batch_and_single_inference(tmp_path: Path) -> None:
-    """[SMOKE-03][Latency-Budget] 500-row batch < 3.0s and single inference < 200ms (excl HTTP)."""
+    """[SMOKE-03][Latency-Budget] 500-row batch < 3.0s and single inference < 200ms."""
     conn = seed_synthetic_signal_db(n_train=500, seed=11)
     try:
         transformer = FeatureTransformer(
             processed_dir=tmp_path / "processed",
             models_dir=tmp_path / "models",
             reports_dir=tmp_path / "reports",
-            n_pca_components=8,
-            encoder=FakePlotEncoder(),
         )
         t0 = perf_counter()
         feature_table = transformer.fit_transform_batch(conn)
@@ -142,6 +133,7 @@ def test_smoke_latency_budget_batch_and_single_inference(tmp_path: Path) -> None
 
     assert len(feature_table) == 500
     assert len(single_x) == 1
+    assert len(single_x.columns) == 33
     assert batch_elapsed < 3.0, f"500-row batch took {batch_elapsed:.2f}s (budget: < 3.0s)"
     assert single_elapsed_ms < 200.0, (
         f"Single inference took {single_elapsed_ms:.1f}ms (budget: < 200ms)"
@@ -189,7 +181,7 @@ def test_shap_explain_single_matches_prediction() -> None:
     X = pd.DataFrame(
         {
             "runtime_minutes": rng.uniform(80, 160, 60),
-            "budget_usd": rng.uniform(1e6, 1e8, 60),
+            "genre_Drama": rng.integers(0, 2, 60),
             "director_prev_avg_rating": rng.uniform(5.0, 8.5, 60),
         }
     )

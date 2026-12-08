@@ -1,0 +1,295 @@
+"""Tier 1 Unit Tests: Cast/director aggregation, cohort filters, text fallback & validation."""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from movierating.preparation.cohort import filter_valid_cohort
+from movierating.preparation.history_features import (
+    compute_cast_history_asof,
+    compute_director_history_asof,
+)
+from movierating.preparation.text_features import build_plot_embeddings
+from movierating.preparation.transformer import FeatureTransformer
+from tests.conftest import FakePlotEncoder, make_text_probe_df
+
+pytestmark = pytest.mark.unit
+
+
+def test_hist_ac02_probe_vote_threshold_and_target_preservation() -> None:
+    """[AC-02][VoteThreshold-TargetPreservation] Filter history < min_votes, keep new target."""
+    df = pd.DataFrame(
+        [
+            {
+                "tconst": "tt_low",
+                "nconst": "nm1",
+                "start_year": 2019,
+                "average_rating": 9.0,
+                "num_votes": 50,
+            },
+            {
+                "tconst": "tt_ok",
+                "nconst": "nm1",
+                "start_year": 2020,
+                "average_rating": 8.0,
+                "num_votes": 250,
+            },
+            {
+                "tconst": "tt_nan",
+                "nconst": "nm1",
+                "start_year": 2021,
+                "average_rating": 10.0,
+                "num_votes": None,
+            },
+            {
+                "tconst": "tt_new",
+                "nconst": "nm1",
+                "start_year": 2026,
+                "average_rating": None,
+                "num_votes": 0,
+            },
+        ]
+    )
+
+    out = compute_director_history_asof(df, min_num_votes=100)
+    target = out.loc[out["tconst"] == "tt_new"].iloc[0]
+
+    assert target["director_prev_movies_count"] == 1
+    assert target["director_prev_avg_rating"] == 8.0
+    assert target["is_debut_director"] == 0
+
+
+def test_hist_ac03_probe_cast_full_career_before_topk_and_dedup() -> None:
+    """[AC-03][CastCareer-TopK-Dedup] Compute full career before slicing top_k=3 and deduping."""
+    df = pd.DataFrame(
+        [
+            {
+                "tconst": "tt_2018",
+                "nconst": "nm_d",
+                "category": "actor",
+                "ordering": 1,
+                "start_year": 2018,
+                "average_rating": 1.0,
+                "num_votes": 500,
+            },
+            {
+                "tconst": "tt_2019",
+                "nconst": "nm_a",
+                "category": "actor",
+                "ordering": 5,
+                "start_year": 2019,
+                "average_rating": 7.0,
+                "num_votes": 300,
+            },
+            {
+                "tconst": "tt_2020",
+                "nconst": "nm_b",
+                "category": "actress",
+                "ordering": 1,
+                "start_year": 2020,
+                "average_rating": 9.0,
+                "num_votes": 300,
+            },
+            {
+                "tconst": "tt_2022",
+                "nconst": "nm_a",
+                "category": "actor",
+                "ordering": 1,
+                "start_year": 2022,
+                "average_rating": 6.5,
+                "num_votes": 400,
+            },
+            {
+                "tconst": "tt_2022",
+                "nconst": "nm_a",
+                "category": "actor",
+                "ordering": 1,
+                "start_year": 2022,
+                "average_rating": 6.5,
+                "num_votes": 400,
+            },
+            {
+                "tconst": "tt_2022",
+                "nconst": "nm_b",
+                "category": "actress",
+                "ordering": 2,
+                "start_year": 2022,
+                "average_rating": 6.5,
+                "num_votes": 400,
+            },
+            {
+                "tconst": "tt_2022",
+                "nconst": "nm_c",
+                "category": "actor",
+                "ordering": 3,
+                "start_year": 2022,
+                "average_rating": 6.5,
+                "num_votes": 400,
+            },
+            {
+                "tconst": "tt_2022",
+                "nconst": "nm_d",
+                "category": "actor",
+                "ordering": 4,
+                "start_year": 2022,
+                "average_rating": 6.5,
+                "num_votes": 400,
+            },
+        ]
+    )
+
+    out = compute_cast_history_asof(df, top_k=3, min_num_votes=100)
+    rows_2022 = out.loc[out["tconst"] == "tt_2022"]
+
+    assert len(rows_2022) == 1
+    assert rows_2022.iloc[0]["cast_top3_prev_movies_sum"] == 2
+    assert rows_2022.iloc[0]["cast_top3_prev_avg_rating"] == pytest.approx(8.0)
+    assert rows_2022.iloc[0]["is_debut_cast"] == 0
+
+
+def test_hist_ac03_probe_codirector_aggregation_and_dedup() -> None:
+    """[AC-03][CoDirector-Dedup] Co-directors aggregate to 1 row/movie without double count."""
+    df = pd.DataFrame(
+        [
+            {
+                "tconst": "tt_2020",
+                "nconst": "nm_d1",
+                "category": "director",
+                "start_year": 2020,
+                "average_rating": 8.0,
+                "num_votes": 300,
+            },
+            {
+                "tconst": "tt_2023",
+                "nconst": "nm_d1",
+                "category": "director",
+                "start_year": 2023,
+                "average_rating": 7.0,
+                "num_votes": 300,
+            },
+            {
+                "tconst": "tt_2023",
+                "nconst": "nm_d1",
+                "category": "director",
+                "start_year": 2023,
+                "average_rating": 7.0,
+                "num_votes": 300,
+            },
+            {
+                "tconst": "tt_2023",
+                "nconst": "nm_d2",
+                "category": "director",
+                "start_year": 2023,
+                "average_rating": 7.0,
+                "num_votes": 300,
+            },
+        ]
+    )
+
+    out = compute_director_history_asof(df, min_num_votes=100)
+    rows_2023 = out.loc[out["tconst"] == "tt_2023"]
+
+    assert len(rows_2023) == 1
+    assert rows_2023.iloc[0]["director_prev_movies_count"] == 1
+    assert rows_2023.iloc[0]["director_prev_avg_rating"] == 8.0
+    assert rows_2023.iloc[0]["is_debut_director"] == 0
+
+
+def test_hist_ac04_probe_debut_no_fillna_zero_and_fail_closed_validation() -> None:
+    """[AC-04][Debut-FailClosed] Debut keeps None/NaN (no fillna(0)); bad args raise ValueError."""
+    debut_df = pd.DataFrame([{"tconst": "tt_deb", "nconst": "nm_new", "start_year": 2024}])
+
+    dir_out = compute_director_history_asof(debut_df)
+    cast_out = compute_cast_history_asof(debut_df)
+    assert dir_out.iloc[0]["director_prev_movies_count"] == 0
+    assert pd.isna(dir_out.iloc[0]["director_prev_avg_rating"])
+    assert dir_out.iloc[0]["is_debut_director"] == 1
+    assert cast_out.iloc[0]["cast_top3_prev_movies_sum"] == 0
+    assert pd.isna(cast_out.iloc[0]["cast_top3_prev_avg_rating"])
+    assert cast_out.iloc[0]["is_debut_cast"] == 1
+
+    with pytest.raises(ValueError, match="missing required columns"):
+        compute_director_history_asof(pd.DataFrame([{"tconst": "tt1", "start_year": 2024}]))
+    with pytest.raises(ValueError, match="min_num_votes"):
+        compute_director_history_asof(debut_df, min_num_votes=-1)
+    with pytest.raises(ValueError, match="top_k"):
+        compute_cast_history_asof(debut_df, top_k=0)
+
+
+def test_cohort_ac02_probe_filter_valid_cohort_threshold_and_eval_metadata() -> None:
+    """[AC-02][Cohort-VoteThreshold-EvalMetadata] Filter < min_votes and map num_votes to eval."""
+    df = pd.DataFrame(
+        [
+            {"tconst": "tt_99", "num_votes": 99, "target_rating": 7.0},
+            {"tconst": "tt_100", "num_votes": 100, "target_rating": 7.5},
+            {"tconst": "tt_no_rating", "num_votes": 500, "target_rating": None},
+            {"tconst": "tt_bad_rating", "num_votes": 500, "target_rating": 11.0},
+            {"tconst": "tt_nan_votes", "num_votes": None, "target_rating": 8.0},
+            {"tconst": "tt_250", "num_votes": 250, "target_rating": 6.2},
+        ]
+    )
+
+    out = filter_valid_cohort(df, min_num_votes=100)
+
+    assert out["tconst"].tolist() == ["tt_100", "tt_250"]
+    assert "num_votes" not in out.columns
+    assert out["eval_num_votes"].tolist() == [100, 250]
+    assert "num_votes" in df.columns
+    with pytest.raises(ValueError, match="min_num_votes"):
+        filter_valid_cohort(df, min_num_votes=-1)
+    with pytest.raises(ValueError, match="missing required column"):
+        filter_valid_cohort(pd.DataFrame([{"tconst": "tt1"}]))
+
+
+def test_text_ac02_probe_plot_fallback_char_len_and_schema() -> None:
+    """[AC-02][PlotFallback-CharLen-Schema] Missing plot uses title-genres fallback, char_len=0."""
+    df = make_text_probe_df().iloc[:6].copy()
+    df.loc[df.index[5], "primary_title"] = "Dune"
+    df.loc[df.index[5], "genres"] = "Action,Sci-Fi"
+    df.loc[df.index[5], "plot_summary"] = None
+    enc = FakePlotEncoder()
+
+    emb_df, _ = build_plot_embeddings(df, n_components=4, encoder=enc)
+
+    assert list(emb_df.columns) == [
+        "plot_char_len",
+        "plot_emb_0",
+        "plot_emb_1",
+        "plot_emb_2",
+        "plot_emb_3",
+    ]
+    assert emb_df.iloc[0]["plot_char_len"] == 13
+    assert emb_df.iloc[5]["plot_char_len"] == 0
+    assert enc.last_texts[5] == "Dune - Action,Sci-Fi"
+    assert np.isfinite(emb_df.to_numpy(dtype=float)).all()
+
+
+def test_text_ac04_probe_fail_closed_validation() -> None:
+    """[AC-04][FailClosed-Validation] Reject missing train_mask, empty train, bad n_components."""
+    enc = FakePlotEncoder()
+    no_split_df = pd.DataFrame([{"primary_title": "A", "plot_summary": "One"}])
+    with pytest.raises(ValueError, match="train_mask"):
+        build_plot_embeddings(no_split_df, n_components=1, encoder=enc)
+
+    df = make_text_probe_df()
+    with pytest.raises(ValueError, match="train"):
+        build_plot_embeddings(
+            df, n_components=4, train_mask=pd.Series([False] * len(df)), encoder=enc
+        )
+    with pytest.raises(ValueError, match="n_components"):
+        build_plot_embeddings(df, n_components=0, encoder=enc)
+    with pytest.raises(ValueError, match="n_components"):
+        build_plot_embeddings(df.iloc[:2], n_components=4, encoder=enc)
+
+
+def test_transformer_ac04_probe_fail_closed_missing_artifacts_and_bad_input(
+    tmp_path: Path,
+) -> None:
+    """[AC-04][FailClosed] Missing PCA artifact or non-dict payload fails explicitly."""
+    empty_t = FeatureTransformer(models_dir=tmp_path / "empty_models", encoder=FakePlotEncoder())
+    with pytest.raises(FileNotFoundError, match="pca_model"):
+        empty_t.transform_single_movie({"title": "X", "release_year": 2026}, None)
+    with pytest.raises(ValueError, match="raw_movie"):
+        empty_t.transform_single_movie("not_a_dict", None)  # type: ignore[arg-type]

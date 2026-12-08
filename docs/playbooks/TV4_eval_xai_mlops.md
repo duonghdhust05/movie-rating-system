@@ -1,6 +1,6 @@
 # Playbook TV4 — Evaluation, XAI, MLOps & Prospective Tracking
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.4 & §5](../SRS.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.4 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md) | **Audit ngưỡng `>= 100` (TV2):** [cohort_threshold_report.md](../reports/cohort_threshold_report.md)
 > **Nhánh Git gợi ý:** `feat/tv4-eval-xai-mlops`
 > **Thư mục sở hữu:** [src/movierating/evaluation/](../../src/movierating/evaluation/)
 
@@ -11,7 +11,7 @@
 Bạn là **Giám khảo độc lập & Kỹ sư độ tin cậy AI (Evaluation, Explainability & MLOps)**. Một hệ thống hiện đại (2026–2027) không thể chỉ ném ra một con số vô hồn như `6.8`. Nhiệm vụ của bạn là đảm bảo mô hình của TV3 **giải thích được vì sao (`SHAP`)**, **biết mình tự tin đến đâu (`Conformal Prediction`)**, **được quản lý phiên bản (`MLflow`)**, và **được kiểm chứng trên phim mới ra rạp ngoài đời thật (`Prospective Evaluation`)**.
 
 - **Bạn nhận từ ai:**
-  - Nhận experiments & model artifact từ **TV3**.
+  - Nhận experiments & model artifact từ **TV3** — đã chốt phạm vi **1 cấu hình dữ liệu duy nhất** (`data/processed/imdb_processed.parquet` / `.csv`, 33 features IMDb sạch, **không** chạy Ablation nhiều config).
   - Nhận bảng `rating_snapshots` cập nhật hằng tuần từ **TV1** để đối chiếu điểm thật.
 - **Bạn giao cho ai:**
   - Giao **Model `Production` trên MLflow Registry** + hàm **`explain_single()`** + **`predict_with_interval()`** cho **TV5** tích hợp vào FastAPI & UI.
@@ -22,18 +22,19 @@ Bạn là **Giám khảo độc lập & Kỹ sư độ tin cậy AI (Evaluation,
   - Nếu thiếu Prospective Evaluation (chỉ đánh giá trên dữ liệu tĩnh 2025): hệ thống chưa chứng minh được năng lực chạy trên phim mới thực tế ngoài đời.
 - **Lưu ý phân định vai trò (Không phải Software QA) & Phối hợp với TV3:**
   - Bản chất TV4 là **ML Evaluation, XAI & MLOps Engineer** (trực tiếp viết mã production chạy trên đường dẫn `/predict` + hạ tầng MLflow + đánh giá khoa học), **không phải** QA tester viết test hộ các thành viên khác (mỗi thành viên tự viết 3-Tier TDD tests cho module của mình).
-  - File [metrics.py](../../src/movierating/evaluation/metrics.py) thuộc TV4 làm **Single Source of Truth** (công thức chuẩn + Model Gate + Slice Audit) để TV3 **import dùng chung** trong `train.py`/`ablation.py`/`tune.py`. **Ưu tiên số 1 của TV4** là mở sớm PR Wave 1 cho `metrics.py` (lưu ý đổi default `votes_col="eval_num_votes"` khớp Gold Contract) và `registry.py` để mở khóa cho TV3.
+  - File [metrics.py](../../src/movierating/evaluation/metrics.py) thuộc TV4 làm **Single Source of Truth** (công thức chuẩn + Model Gate + Slice Audit) để TV3 **import dùng chung** trong `train.py`/`tune.py`. **Ưu tiên số 1 của TV4** là mở sớm PR Wave 1 cho `metrics.py` (lưu ý đổi default `votes_col="eval_num_votes"` khớp Gold Contract) và `registry.py` để mở khóa cho TV3.
 
 ---
 
 ## 2. Kiến thức chuyên môn cốt lõi (Zero-to-One)
 
 1. **MLflow Tracking & Model Registry:** Hãy hình dung MLflow như **GitHub dành cho mô hình AI**. Mỗi lần TV3 chạy thử nghiệm, MLflow ghi lại tham số (`learning_rate`), điểm (`val_mae`), và lưu file model. TV4 kiểm tra thấy model đạt chuẩn thì bấm chuyển trạng thái nó thành **`Production`**. TV5 chỉ việc gọi `"lấy cho tôi model đang gắn mác Production"` mà không cần quan tâm tên file.
-2. **SHAP (SHapley Additive exPlanations):** Giải thích theo kiểu cộng trừ công bằng. Xuất phát từ điểm trung bình của toàn bộ phim (`base_value`, ví dụ `6.20`), SHAP tính chính xác từng đặc trưng đóng góp bao nhiêu:
+2. **SHAP (SHapley Additive exPlanations):** Giải thích theo kiểu cộng trừ công bằng. Xuất phát từ điểm trung bình của toàn bộ phim (`base_value`, ví dụ `5.78`), SHAP tính chính xác từng đặc trưng trong bộ 33 cột đóng góp bao nhiêu:
    - `director_prev_avg_rating = 8.1` $\rightarrow$ `+0.48`
-   - `budget_usd = 100M` $\rightarrow$ `+0.22`
+   - `cast_top3_prev_avg_rating = 7.4` $\rightarrow$ `+0.25`
+   - `runtime_minutes = 135` $\rightarrow$ `+0.18`
    - `genre_Horror = 1` $\rightarrow$ `-0.18`
-   - Tổng lại đúng bằng dự đoán cuối `6.72`.
+   - Tổng lại đúng bằng dự đoán cuối `6.51`.
 3. **Conformal Prediction (`MAPIE`):** Dự đoán một con số `6.7` luôn có sai số. Conformal Prediction dùng phần sai số thực tế trên tập hiệu chỉnh (*calibration set*, ví dụ tập `Val 2024`) để tạo ra khoảng tin cậy `[lower, upper]` (ví dụ `[6.0, 7.4]`) với **cam kết toán học**: ít nhất `80%` phim mới ngoài đời thật sẽ có điểm rơi vào trong khoảng này.
 4. **Prospective Evaluation (Đánh giá xuôi theo thời gian thực):** Khác với test trên tập 2025 đã biết đáp án, ta chọn **10–20 phim chuẩn bị/vừa ra rạp cuối năm 2026** khi chúng chưa có đủ vote IMDb, lưu dự đoán vào bảng `predictions` kèm ngày giờ, rồi đợi 1–3 tuần sau lấy rating IMDb thật từ `rating_snapshots` để đối chiếu.
 
@@ -61,7 +62,11 @@ Các file khung trong `src/movierating/evaluation/` đã tạo sẵn. Bạn có 
 
 - **Bước 1.2: Viết Module Đánh Giá Chi Tiết ([src/movierating/evaluation/metrics.py](../../src/movierating/evaluation/metrics.py))**
   - Trả về: `mae`, `rmse`, `r2`, `within_0_5_pct`, `within_1_0_pct`.
-  - `evaluate_by_slices(df)`: tính `MAE` riêng cho từng `genre` lớn, cho phim `is_budget_missing == True/False`, theo từng năm, và **theo phân tầng số lượt vote** (ví dụ `100 <= num_votes < 1000` vs `num_votes >= 1000`) để kiểm chứng độ ổn định của ngưỡng `MIN_NUM_VOTES = 100` đã chốt ở Wave 0.
+  - `evaluate_by_slices(df)`: tính `MAE` riêng trên đúng các cột có trong `imdb_processed`:
+    - Theo các thể loại lớn (`genre_Drama`, `genre_Documentary`, `genre_Horror`, `genre_Comedy`, `genre_Action`, `genre_Thriller`).
+    - Theo trạng thái lịch sử nhân sự: **`is_debut_director == 1` vs `0`** và **`is_debut_cast == 1` vs `0`**.
+    - Theo phân tầng số lượt vote: **`eval_num_votes` (`100–999` vs `>= 1000`)** để đối chứng độ nhiễu nhãn cùng báo cáo TV2 ([cohort_threshold_report.md](../reports/cohort_threshold_report.md)).
+    - Theo năm phát hành (`release_year`).
 
 ### Wave 2 — SHAP Explainability, Conformal Prediction & Error Analysis
 
@@ -77,8 +82,8 @@ Các file khung trong `src/movierating/evaluation/` đã tạo sẵn. Bạn có 
   - Hoàn thiện `explain_single(explainer, X_single_row, top_k=5)` trả về đúng format của `ShapFactor`: `[{"feature": "...", "value": ..., "shap_impact": +0.48}, ...]`, sắp xếp theo `abs(shap_impact)` giảm dần.
 
 - **Bước 2.3: Error Analysis trên Test 2025 ([src/movierating/evaluation/error_analysis.py](../../src/movierating/evaluation/error_analysis.py))**
-  - Hoàn thiện `export_top_errors(df_test, output_path, top_n=20)` để lọc 20 phim dự đoán sai lệch lớn nhất.
-  - Phân loại nguyên nhân (ví dụ: phim bị review-bomb, phim độc lập đạo diễn mới, phim thiếu budget) $\rightarrow$ gửi feedback cho TV2/TV3 và đưa vào slide Final.
+  - Hoàn thiện `export_top_errors(df_test, output_path, top_n=20)` để lọc 20 phim dự đoán sai lệch lớn nhất trên `imdb_processed` (`split == 'test'`).
+  - Phân loại nguyên nhân (ví dụ: phim đạo diễn/diễn viên debut thiếu lịch sử `is_debut_director == 1`, phim bị review-bomb, phim ít vote `100–250`, phim tài liệu/kinh dị có phương sai cao) $\rightarrow$ gửi feedback cho TV3 và đưa vào slide Final.
 
 ### Wave 3 — Prospective Live Evaluation (`t₀ = 0` & linh hoạt `T-7`) & Drift Monitoring
 
@@ -87,13 +92,15 @@ Các file khung trong `src/movierating/evaluation/` đã tạo sẵn. Bạn có 
   - Sau 1–3 tuần (khi phim đạt tối thiểu `MIN_NUM_VOTES = 100`), chạy `evaluate_prospective_predictions(db_conn)` đối chiếu `predictions` với `rating_snapshots` mới nhất từ TV1, xuất bảng **Predicted vs. Actual** (`MAE` thực tế, tỷ lệ rơi vào `confidence_interval`).
 
 - **Bước 3.2: Báo cáo Data Drift ([src/movierating/evaluation/drift.py](../../src/movierating/evaluation/drift.py))**
-  - Dùng `scipy.stats.ks_2samp` trong `compute_feature_drift()` so sánh phân bố `runtime_minutes`, `budget_usd`, `director_prev_avg_rating` giữa Train (`<= 2023`) và Test/Live (`2025–2026`).
+  - Dùng `scipy.stats.ks_2samp` trong `compute_feature_drift()` so sánh phân bố các biến liên tục thực có trong 33 features (`runtime_minutes`, `director_prev_avg_rating`, `cast_top3_prev_avg_rating`, `director_prev_movies_count`, `cast_top3_prev_movies_sum`) giữa Train (`<= 2023`) và Test/Live (`2025–2026`).
 
 ---
 
-> **Cập nhật bàn giao mới nhất (2026-12-05 — ADR-0001 & 4-Axis Scorecard):**
-> - Đã có sẵn script chuẩn hóa kiểm định 4 trục [scripts/eval_refactor_scorecard.py](../../scripts/eval_refactor_scorecard.py) và báo cáo [refactor_after_scorecard.json](../reports/refactor_after_scorecard.json) (đo Behavioral Parity, Val 2024 Metrics, Extensibility & Performance).
-> - Khi nghiệm thu bất kỳ nguồn feature mới nào (ADR-0001), TV4 cần bổ sung bước **Proxy Leakage Audit** (đo tương quan `corr_with_log_votes` trên tập Train, xem mẫu trong [ablation_wikidata_extended_val2024.json](../reports/ablation_wikidata_extended_val2024.json)) và đánh giá slice `missing_wd_ext` / `has_budget` / `votes_100_999` vs `>= 1000` / `debut_director` (hiện `missing_wd_ext_mae = 0.988`, `debut_director_mae = 0.899` là nhóm sai số lớn nhất cần theo dõi trong Error Analysis).
+> **Cập nhật phạm vi đánh giá chính thức (2026-12-08 — Chốt 1 Config `imdb_processed`):**
+> - TV3 & TV4 chỉ đánh giá, giải thích SHAP, bọc Conformal và promote lên MLflow trên **duy nhất 1 cấu hình dữ liệu**: `data/processed/imdb_processed.parquet` / `.csv` (**33 features IMDb sạch**, xem [feature_description.md](../feature_description.md)).
+> - **Không cần nghiệm thu Ablation đa nguồn** (`wikidata_extended` / `imdb_akas` / `budget` / `plot_emb` đều nằm ngoài phạm vi đánh giá đợt này).
+> - Các lát cắt bắt buộc trong Slice Audit & Error Analysis của TV4: `is_debut_director` (`1` vs `0`), `is_debut_cast` (`1` vs `0`), `eval_num_votes` (`100–999` vs `>= 1000`), và top thể loại `genre_*`.
+> - Bằng chứng chất lượng nhãn ngưỡng `MIN_NUM_VOTES = 100` đã có sẵn từ TV2 tại [cohort_threshold_report.md](../reports/cohort_threshold_report.md).
 
 ---
 
@@ -124,8 +131,8 @@ Các test của TV4 nằm tại [tests/unit/test_metrics_and_gate.py](../../test
 1. **Hội đồng hỏi:** *"Làm sao biết mô hình dự đoán thực sự hoạt động với phim mới chứ không phải chỉ khớp số liệu quá khứ?"*
    - **Trả lời:** Nhóm thực hiện 2 lớp kiểm chứng: (1) Temporal Test trên toàn bộ phim năm 2025 chưa từng dùng để train/tune, và (2) Prospective Evaluation — lưu dự đoán cho 10–20 phim mới ra mắt cuối năm 2026 kèm timestamp trước khi có rating, sau đó đối chiếu với điểm thật từ `rating_snapshots`.
 2. **Hội đồng hỏi:** *"Tại sao lại trả về khoảng tin cậy (Conformal Prediction) thay vì chỉ 1 điểm số?"*
-   - **Trả lời:** Nghệ thuật có độ bất định tự nhiên (nhất là khi phim thiếu budget hoặc đạo diễn mới). Conformal Prediction dùng phần dư hiệu chỉnh trên Val 2024 để cung cấp khoảng `[lower, upper]` đảm bảo độ bao phủ 80%, giúp người dùng biết mức độ rủi ro của dự đoán.
+   - **Trả lời:** Nghệ thuật có độ bất định tự nhiên (nhất là khi đạo diễn/diễn viên là người mới chưa có lịch sử phim trước đó). Conformal Prediction dùng phần dư hiệu chỉnh trên Val 2024 để cung cấp khoảng `[lower, upper]` đảm bảo độ bao phủ 80%, giúp người dùng biết mức độ rủi ro của dự đoán.
 3. **Hội đồng hỏi:** *"Hệ thống giải thích kết quả bằng cách nào nếu nhà phát hành hỏi 'tại sao phim này chỉ được 5.9 điểm'?"*
-   - **Trả lời:** Hệ thống dùng `TreeExplainer` của SHAP cho từng dự đoán đơn lẻ, tách riêng mức đóng góp cộng/trừ của Top 5 yếu tố (như lịch sử đạo diễn, ngân sách, thể loại) và hiển thị trực tiếp trên giao diện Web UI.
+   - **Trả lời:** Hệ thống dùng `TreeExplainer` của SHAP cho từng dự đoán đơn lẻ, tách riêng mức đóng góp cộng/trừ của Top 5 yếu tố trong 33 đặc trưng (như lịch sử đạo diễn, lịch sử top-3 diễn viên, thời lượng, thể loại) và hiển thị trực tiếp trên giao diện Web UI.
 4. **Hội đồng hỏi:** *"Vai trò của MLflow trong dự án này là gì?"*
    - **Trả lời:** MLflow lưu vết toàn bộ thí nghiệm (tránh cảnh quên tham số của model tốt nhất) và đóng vai trò Model Registry có Model Gate: chỉ model vượt baseline mới được gắn nhãn `Production` để FastAPI của TV5 tự động tải về.

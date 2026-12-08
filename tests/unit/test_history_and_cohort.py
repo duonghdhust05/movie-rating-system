@@ -1,8 +1,7 @@
-"""Tier 1 Unit Tests: Cast/director aggregation, cohort filters, text fallback & validation."""
+"""Tier 1 Unit Tests: Cast/director aggregation, cohort filters & fail-closed validation."""
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -11,9 +10,7 @@ from movierating.preparation.history_features import (
     compute_cast_history_asof,
     compute_director_history_asof,
 )
-from movierating.preparation.text_features import build_plot_embeddings
 from movierating.preparation.transformer import FeatureTransformer
-from tests.conftest import FakePlotEncoder, make_text_probe_df
 
 pytestmark = pytest.mark.unit
 
@@ -243,53 +240,8 @@ def test_cohort_ac02_probe_filter_valid_cohort_threshold_and_eval_metadata() -> 
         filter_valid_cohort(pd.DataFrame([{"tconst": "tt1"}]))
 
 
-def test_text_ac02_probe_plot_fallback_char_len_and_schema() -> None:
-    """[AC-02][PlotFallback-CharLen-Schema] Missing plot uses title-genres fallback, char_len=0."""
-    df = make_text_probe_df().iloc[:6].copy()
-    df.loc[df.index[5], "primary_title"] = "Dune"
-    df.loc[df.index[5], "genres"] = "Action,Sci-Fi"
-    df.loc[df.index[5], "plot_summary"] = None
-    enc = FakePlotEncoder()
-
-    emb_df, _ = build_plot_embeddings(df, n_components=4, encoder=enc)
-
-    assert list(emb_df.columns) == [
-        "plot_char_len",
-        "plot_emb_0",
-        "plot_emb_1",
-        "plot_emb_2",
-        "plot_emb_3",
-    ]
-    assert emb_df.iloc[0]["plot_char_len"] == 13
-    assert emb_df.iloc[5]["plot_char_len"] == 0
-    assert enc.last_texts[5] == "Dune - Action,Sci-Fi"
-    assert np.isfinite(emb_df.to_numpy(dtype=float)).all()
-
-
-def test_text_ac04_probe_fail_closed_validation() -> None:
-    """[AC-04][FailClosed-Validation] Reject missing train_mask, empty train, bad n_components."""
-    enc = FakePlotEncoder()
-    no_split_df = pd.DataFrame([{"primary_title": "A", "plot_summary": "One"}])
-    with pytest.raises(ValueError, match="train_mask"):
-        build_plot_embeddings(no_split_df, n_components=1, encoder=enc)
-
-    df = make_text_probe_df()
-    with pytest.raises(ValueError, match="train"):
-        build_plot_embeddings(
-            df, n_components=4, train_mask=pd.Series([False] * len(df)), encoder=enc
-        )
-    with pytest.raises(ValueError, match="n_components"):
-        build_plot_embeddings(df, n_components=0, encoder=enc)
-    with pytest.raises(ValueError, match="n_components"):
-        build_plot_embeddings(df.iloc[:2], n_components=4, encoder=enc)
-
-
-def test_transformer_ac04_probe_fail_closed_missing_artifacts_and_bad_input(
-    tmp_path: Path,
-) -> None:
-    """[AC-04][FailClosed] Missing PCA artifact or non-dict payload fails explicitly."""
-    empty_t = FeatureTransformer(models_dir=tmp_path / "empty_models", encoder=FakePlotEncoder())
-    with pytest.raises(FileNotFoundError, match="pca_model"):
-        empty_t.transform_single_movie({"title": "X", "release_year": 2026}, None)
+def test_transformer_ac04_probe_fail_closed_bad_input(tmp_path: Path) -> None:
+    """[AC-04][FailClosed] Non-dict payload to transform_single_movie raises ValueError."""
+    transformer = FeatureTransformer(models_dir=tmp_path / "empty_models")
     with pytest.raises(ValueError, match="raw_movie"):
-        empty_t.transform_single_movie("not_a_dict", None)  # type: ignore[arg-type]
+        transformer.transform_single_movie("not_a_dict", None)  # type: ignore[arg-type]

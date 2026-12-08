@@ -3,6 +3,9 @@
 > **Dành cho ai?** Toàn bộ 5 thành viên dự án **Movie Rating Prediction System** — đặc biệt là những bạn lần đầu làm dự án Data Science/ML hoặc chưa quen kiến trúc hệ thống.
 > **Tài liệu đặc tả chuẩn (FR/NFR/RTM):** Xem [SRS.md](../SRS.md) để nắm đầy đủ 27 Yêu cầu Chức năng, 21 Yêu cầu Phi Chức năng và tiêu chí nghiệm thu của từng thành viên.
 > **Mục tiêu:** Đọc xong tài liệu này, bạn có thể **tự cài đặt môi trường, hiểu rõ toàn bức tranh dự án, biết chính xác mình làm gì ngay hôm nay (trước cả buổi họp chốt Wave 0)** và cách phối hợp với 4 người còn lại trên cùng một cấu trúc repository thống nhất.
+>
+> **Cập nhật phạm vi chính thức (2026-12-08 — Kế hoạch 1-Config IMDb 33 Features):**
+> Toàn nhóm chốt chạy duy nhất 1 cấu hình dữ liệu chuẩn từ **`data/processed/imdb_processed.parquet` / `.csv`** (54,456 phim × 33 features IMDb sạch, xem [feature_description.md](../feature_description.md) và bằng chứng ngưỡng `>= 100` tại [cohort_threshold_report.md](../reports/cohort_threshold_report.md)); không chạy Ablation đa nguồn. Toàn bộ kế hoạch và thành quả đa nguồn cũ (Wikipedia/Wikidata/AKAs/TMDB/92 features) đã được lưu trữ nguyên trạng tại `expired/`.
 
 ---
 
