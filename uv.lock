@@ -1951,6 +1951,7 @@ name = "movie-rating-system"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "altair" },
     { name = "catboost" },
     { name = "duckdb" },
     { name = "fastapi" },
@@ -1990,6 +1991,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "altair", specifier = ">=5.0" },
     { name = "catboost", specifier = ">=1.2" },
     { name = "duckdb", specifier = ">=1.0" },
     { name = "fastapi", specifier = ">=0.111" },

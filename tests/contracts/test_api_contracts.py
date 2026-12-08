@@ -53,12 +53,35 @@ def test_predictions_history_endpoint() -> None:
 def test_predict_maps_movie_not_found_to_404(monkeypatch: pytest.MonkeyPatch) -> None:
     class _MissingMovieService:
         def predict(self, req: PredictRequest) -> PredictResponse:
-            raise MovieNotFoundError(f"Movie not found: {req.title}")
+            identifier = req.imdb_id or req.title
+            raise MovieNotFoundError(f"Movie {identifier} not found")
 
         def get_history(self, limit: int = 50) -> list[dict[str, object]]:
             return []
 
     monkeypatch.setattr(api_module, "_service", _MissingMovieService())
-    resp = client.post("/predict", json={"title": "Ghost Film 9999"})
-    assert resp.status_code == 404
-    assert "Movie not found" in resp.json()["detail"]
+
+    resp_by_title = client.post("/predict", json={"title": "Ghost Film 9999"})
+    assert resp_by_title.status_code == 404
+    assert resp_by_title.json() == {"detail": "Movie Ghost Film 9999 not found"}
+
+    resp_by_id = client.post("/predict", json={"imdb_id": "tt99999999"})
+    assert resp_by_id.status_code == 404
+    assert resp_by_id.json() == {"detail": "Movie tt99999999 not found"}
+
+
+def test_ui_coverage_status_helper() -> None:
+    from ui.app import coverage_status
+
+    assert coverage_status({"actual_rating": 7.5, "ci_lower": 7.0, "ci_upper": 8.0}) == (
+        "Trong khoảng"
+    )
+    assert coverage_status({"actual_rating": 8.5, "ci_lower": 7.0, "ci_upper": 8.0}) == (
+        "Ngoài khoảng"
+    )
+    assert coverage_status({"actual_rating": None, "ci_lower": 7.0, "ci_upper": 8.0}) == (
+        "Chưa có điểm thật"
+    )
+    assert coverage_status({"actual_rating": 7.5, "ci_lower": None, "ci_upper": 8.0}) == (
+        "Chưa có khoảng dự đoán"
+    )
