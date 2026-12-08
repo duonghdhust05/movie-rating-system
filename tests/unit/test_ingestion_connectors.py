@@ -59,15 +59,28 @@ def test_fetch_movie_ondemand_resolves_by_id_and_title_with_credits() -> None:
             VALUES
                 ('tt15398776', 'nm0634240', 1, 'director'),
                 ('tt15398776', 'nm0614165', 2, 'actor'),
-                ('tt15398776', 'nm1289434', 3, 'actress')
+                ('tt15398776', 'nm1289434', 3, 'actress'),
+                ('tt15398776', 'nm0634240', 4, 'writer')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO people_raw (nconst, primary_name, birth_year, primary_profession)
+            VALUES
+                ('nm0634240', 'Christopher Nolan', 1970, 'writer,director,producer'),
+                ('nm0614165', 'Cillian Murphy', 1976, 'actor'),
+                ('nm1289434', 'Emily Blunt', 1983, 'actress')
             """
         )
 
         by_id = fetch_movie_ondemand(imdb_id="tt15398776", db_conn=conn)
         assert by_id["tconst"] == "tt15398776"
+        assert by_id["primary_title"] == "Oppenheimer"
         assert by_id["runtime_minutes"] == 180
         assert by_id["director_nconsts"] == ["nm0634240"]
+        assert by_id["writer_nconsts"] == ["nm0634240"]
         assert by_id["cast_nconsts"] == ["nm0614165", "nm1289434"]
+        assert by_id["people_meta"]["nm0634240"]["birth_year"] == 1970
 
         by_title = fetch_movie_ondemand(title="oppenheimer", release_year=2023, db_conn=conn)
         assert by_title["tconst"] == "tt15398776"

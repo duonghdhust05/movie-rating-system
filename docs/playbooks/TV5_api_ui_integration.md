@@ -1,9 +1,9 @@
-# Playbook & WBS TV5 — Backend API, Web UI & System Integration
+# Playbook & WBS TV5 — Backend API, Web UI & System Integration (v3.0)
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả SRS v2.0:** [SRS.md §4.5 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md)  
-> **Nhánh Git:** `feat/tv5-api-ui-integration` *(PR #6 sẵn sàng merge Wave 1)*  
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả SRS v3.0:** [SRS.md §4.5 & §5](../SRS.md) | **Checklist bàn giao chốt Code Freeze:** [HANDOVER_CHECKLIST_TV4_TV5.md](../HANDOVER_CHECKLIST_TV4_TV5.md) | **Mô tả 45 cột:** [feature_description.md](../feature_description.md)  
+> **Nhánh Git:** `feat/tv5-api-ui-integration`  
 > **Thư mục sở hữu:** [src/movierating/serving/](../../src/movierating/serving/), [ui/app.py](../../ui/app.py), [Dockerfile](../../Dockerfile), [docker-compose.yml](../../docker-compose.yml), [.github/workflows/ci.yml](../../.github/workflows/ci.yml)  
-> **Phạm vi v2.0 (2026-12-08):** Phục vụ trực tiếp pipeline 1-config **33 features IMDb sạch** (`TV1.fetch_movie_ondemand` DuckDB → `TV2.FeatureTransformer.transform_single_movie` → `TV4` MLflow `Production` + Conformal 80% + SHAP Top-5).
+> **Phạm vi v3.0 (2026-12-09):** Phục vụ end-to-end luồng **IMDb 38 Tabular + 2 Text → Frozen Jina v5 Nano × TabM** (`TV1.fetch_movie_ondemand` DuckDB → `TV2.FeatureTransformer.transform_single_movie` 40 cột → `IMDbRatingPredictorAdapter` nạp `models/IMDb_Model_Handover/` + `conformal_calibration.json` + Top-5 occlusion factors → `predictions`), giao diện Streamlit 3 tab tiếng Anh và triển khai 1 lệnh qua Docker Compose.
 
 ---
 
@@ -11,21 +11,21 @@
 
 Bạn là **Backend, Frontend & Integration Engineer**:
 - **Nhận từ ai:**
-  - **TV1:** `fetch_movie_ondemand()` ([ondemand.py](../../src/movierating/ingestion/ondemand.py)) tra cứu phim từ DuckDB (`MovieNotFoundError` → HTTP `404`).
-  - **TV2:** `FeatureTransformer.load_artifacts()` & `transform_single_movie()` ([transformer.py](../../src/movierating/preparation/transformer.py)) dùng chỉ mục RAM `PeopleHistoryIndex` (`< 60 ms`), kèm bộ báo cáo `cohort_threshold_audit.*` cho Tab 2 UI.
-  - **TV3 & TV4:** `eda_*.png`, `model_comparison.csv`, `shap_summary.png`, model `Production` trên MLflow Registry, `predict_with_interval()`, `explain_single()`.
-- **Bàn giao cho cả nhóm:** Hệ thống End-to-End chạy bằng 1 lệnh `docker compose up --build`, giao diện demo 3 tab mượt mà và GitHub Actions CI 3 tầng xanh 100%.
+  - **TV1:** `fetch_movie_ondemand()` ([ondemand.py](../../src/movierating/ingestion/ondemand.py)) trả metadata + `director_nconsts`, `writer_nconsts`, `cast_nconsts`, `people_meta` từ `data/processed/movierating.duckdb`.
+  - **TV2:** `FeatureTransformer.load_artifacts()` & `transform_single_movie()` ([transformer.py](../../src/movierating/preparation/transformer.py)) trả 1 dòng **40 cột** (`38 tabular + primary_title + movie_text`) dùng RAM `PeopleHistoryIndex`.
+  - **TV3 & TV4:** Gói `models/IMDb_Model_Handover/` (`E02_Jina_TabM.pt`, `tabular_preprocessing.npz`, `text_preprocessing.npz`, `embedding_config.json`, `inference.py`), `conformal_calibration.json`, các biểu đồ `eda_*.png`, `model_comparison.csv`, `shap_summary.png`.
+- **Bàn giao cho cả nhóm:** Hệ thống Production (`USE_MOCK=false`) chạy bằng 1 lệnh `docker compose up --build` trên ≥ 2 máy, giao diện demo 3 tab tiếng Anh mượt mà và GitHub Actions CI 3 tầng xanh 100% (`0 xfailed`).
 
 ---
 
-## 2. WBS Chi tiết & Ánh xạ Yêu cầu SRS v2.0
+## 2. WBS Chi tiết & Ánh xạ Yêu cầu SRS v3.0
 
-| Mã WBS | Gói công việc chi tiết | Ánh xạ SRS (`FR` / `NFR`) | File & Hàm thực thi | Tiêu chí Nghiệm thu (DoD) | Phụ thuộc / Handoff | Trạng thái |
-| :--- | :--- | :--- | :--- | :--- | :--- | :---: |
-| **`W5.1`** | **FastAPI Prediction Contract (`/health`, `/predict`, `/predictions/history`):** Kiểm định đầu vào Pydantic v2 (`422`), ánh xạ `MovieNotFoundError` sang `404` rõ ràng (cả `title` & `imdb_id`), không trả `500` trần. | `FR-SV-01`, `NFR-RL-02`, `NFR-SC-01` | [api.py](../../src/movierating/serving/api.py), [test_api_contracts.py](../../tests/contracts/test_api_contracts.py) | `test_api_contracts.py` xanh 100% (bao gồm `200`, `404` theo ID/title, `422`). | Độc lập (Mock Mode) | `Verified` |
-| **`W5.2`** | **Streamlit Web UI 3 Tab (Wave 1 Mock — Đồng bộ 33 Features):** Tab 1 *Predict New Movie* (form + CI 80% + Altair SHAP + JSON error guard + `width="stretch"` cho Streamlit 1.68); Tab 2 *Analytics* hiển thị `cohort_threshold_audit.*` (TV2), `eda_*.png` & `model_comparison.csv` (TV3), `shap_summary.png` (TV4); Tab 3 *Live Tracking* tô màu `Trong khoảng` / `Ngoài khoảng`; bọc `main()` + unit test `coverage_status()`; cập nhật `MockPredictionService` dùng đúng 33 features & lưu history demo. | `FR-SV-03`, `NFR-RL-02`, `NFR-MT-01` | [ui/app.py](../../ui/app.py), [service.py](../../src/movierating/serving/service.py), [pyproject.toml](../../pyproject.toml) | PR #6 (`feat/tv5-api-ui-integration`) xanh `ruff check src tests ui` và `pytest` (`97 passed, 4 xfailed`); không còn cảnh báo deprecated trên Streamlit 1.68. | Merge PR #6 vào `main` | `PR #6 Ready` |
-| **`W5.3`** | **`RealPredictionService` End-to-End (`USE_MOCK=false`) & Startup Caching:** Nạp 1 lần lúc startup FastAPI: `FeatureTransformer.load_artifacts()` (`PeopleHistoryIndex`), MLflow `Production` model, Conformal calibrator, SHAP explainer (`NFR-PF-03`). Chuỗi 5 bước trong `predict()`: (1) `TV1.fetch_movie_ondemand`, (2) `TV2.transform_single_movie` + gắn `warnings` khi `is_debut_director == 1` hoặc `runtime_minutes` bị thiếu, (3) `TV4.predict_with_interval`, (4) `TV4.explain_single` Top-5, (5) ghi bảng `predictions` + log latency (`fetch_ms`, `transform_ms`, `infer_shap_ms`). Triển khai `get_history(limit)` join `rating_snapshots` mới nhất. | `FR-SV-02`, `NFR-ML-06`, `NFR-PF-01`, `NFR-PF-03`, `NFR-RL-02`, `NFR-OB-01` | [service.py](../../src/movierating/serving/service.py), [api.py](../../src/movierating/serving/api.py) | `POST /predict` p95 `<= 500 ms`; integration test E2E xanh trên 3 kịch bản (đạo diễn veteran, đạo diễn debut có `warnings`, phim không tồn tại `404`); lưu/đọc đúng bảng `predictions`. | Chờ Gate 2B (TV3 + TV4) | `Planned (Wave 2/3)` |
-| **`W5.4`** | **Docker Compose, 3-Tier CI & Kịch bản Demo Live:** Hoàn thiện `Dockerfile` & `docker-compose.yml` (`mlflow`, `api`, `ui`, volume mount `data/` & `models/`), kiểm tra tổng RAM `<= 2 GB` (`NFR-PF-03`), đảm bảo `.github/workflows/ci.yml` xanh 100% (`0` `xfail`, `0` `skip`), chuẩn bị sẵn 3 kịch bản phim demo trước hội đồng. | `FR-SV-04`, `NFR-MT-02`, `NFR-PO-01`, `NFR-PF-03` | [Dockerfile](../../Dockerfile), [docker-compose.yml](../../docker-compose.yml), [ci.yml](../../.github/workflows/ci.yml) | `docker compose up --build` chạy sạch 1 lệnh trên >= 2 máy khác nhau; `/health` trả `200`; UI gọi được API qua mạng nội bộ container. | Sau `W5.3` (Gate 3) | `In Progress (CI Done; Docker Wave 3)` |
+| Mã WBS | Gói công việc chi tiết | Ánh xạ SRS (`FR` / `NFR`) | File & Hàm thực thi | Tiêu chí Nghiệm thu (DoD) | Trạng thái |
+| :--- | :--- | :--- | :--- | :--- | :---: |
+| **`W5.1`** | **FastAPI Prediction Contract (`/health`, `/predict`, `/predictions/history`):** Kiểm định Pydantic v2 (`422`), ánh xạ `MovieNotFoundError → 404` và `ServiceNotReadyError → 503`, tự động phát hiện `models/IMDb_Model_Handover/{E02_Jina_TabM,E01_TabM}.pt` khi `USE_MOCK=false`. | `FR-SV-01`, `NFR-RL-02`, `NFR-SC-01` | [api.py](../../src/movierating/serving/api.py), [test_api_contracts.py](../../tests/contracts/test_api_contracts.py) | `test_api_contracts.py` xanh 9/9. | `Verified` |
+| **`W5.2`** | **Streamlit Web UI 3 Tab (100% tiếng Anh):** Tab 1 *Predict New Movie* (preset demo + CI 80% + Altair Key Factors), Tab 2 *Analytics (2015–2025)* (TV2 audit + TV3 EDA + `model_comparison.csv` + TV4 `shap_summary.png`), Tab 3 *Live Tracking* (4 KPI + tô màu `Within interval` / `Outside interval`). | `FR-SV-03`, `NFR-RL-02`, `NFR-MT-01` | [ui/app.py](../../ui/app.py) | `test_ui_coverage_status_and_tracking_helpers` xanh 100%; cần đồng bộ nốt chuỗi cảnh báo tiếng Anh ở `service.py` (`TV5-3`). | `Verified (UI)` |
+| **`W5.3`** | **`RealPredictionService` + `IMDbRatingPredictorAdapter` & Startup Caching:** Nạp 1 lần lúc startup: `PeopleHistoryIndex`, checkpoint TabM, frozen Jina v5 Nano và `conformal_calibration.json`; tính Top-5 local occlusion factors trong 1 lần forward batch; lưu bảng `predictions` + log latency từng chặng. | `FR-SV-02`, `NFR-ML-06`, `NFR-PF-01`, `NFR-PF-03`, `NFR-OB-01` | [service.py](../../src/movierating/serving/service.py), [test_real_service_e2e.py](../../tests/contracts/test_real_service_e2e.py) | `test_real_service_e2e.py` xanh 5/5; hoàn tất chạy thật khi đặt `IMDb_Model_Handover/` vào `models/`. | `Verified (Adapter)` / `Pending Real Weights` |
+| **`W5.4`** | **Dependencies, Docker Compose (HF Cache + Healthcheck), 3-Tier CI & Live Demo:** Đồng bộ `tabm==0.0.3`, `peft>=0.15.2`, `matplotlib>=3.9` vào `pyproject.toml`/`uv.lock`; thống nhất `DATABASE_URL`; mount HF cache & tăng `start_period: 120s` trong `docker-compose.yml`; mở rộng `ruff format --check` trong `ci.yml`; test 4 kịch bản demo thật (`USE_MOCK=false`). | `FR-SV-04`, `NFR-MT-02`, `NFR-PO-01`, `NFR-PF-03` | [pyproject.toml](../../pyproject.toml), [Dockerfile](../../Dockerfile), [docker-compose.yml](../../docker-compose.yml), [ci.yml](../../.github/workflows/ci.yml) | Xem [HANDOVER_CHECKLIST_TV4_TV5.md](../HANDOVER_CHECKLIST_TV4_TV5.md) (`TV5-1..TV5-6`); `docker compose up --build` chạy sạch trên ≥ 2 máy. | `Next Priority` |
 
 ---
 
@@ -36,18 +36,21 @@ Bạn là **Backend, Frontend & Integration Engineer**:
 uv run uvicorn movierating.serving.api:app --reload --port 8000
 uv run streamlit run ui/app.py
 
+# Chạy cụm đầy đủ bằng Docker Compose
+docker compose up --build
+
 # Kiểm định lint & contract tests của TV5
-uv run ruff check src/movierating/serving ui tests/contracts/test_api_contracts.py
-uv run pytest tests/contracts/test_api_contracts.py -v
+uv run ruff check src/movierating/serving ui tests/contracts/
+uv run pytest tests/contracts/test_api_contracts.py tests/contracts/test_real_service_e2e.py -v
 ```
 
 ---
 
 ## 4. Kịch bản Bảo vệ (Q&A Defense Cheat-Sheet)
 
-1. **Hội đồng hỏi:** *"Hệ thống của bạn khác gì một notebook chạy offline?"*
-   - **Trả lời:** Logic tách module theo chuẩn gói Python, dữ liệu & lịch sử dự đoán lưu DuckDB, giao tiếp chuẩn qua FastAPI + Pydantic v2, hiển thị trực quan 3 tab trên Streamlit, tự động kiểm thử 3 tầng trên GitHub Actions CI và đóng gói chạy 1 lệnh qua Docker Compose.
-2. **Hội đồng hỏi:** *"Tại sao độ trễ API dự đoán đạt dưới 500 ms mà không phải tính lại lịch sử đạo diễn từ hàng triệu dòng?"*
-   - **Trả lời:** Khi FastAPI khởi động, hệ thống nạp sẵn `PeopleHistoryIndex` (từ `models/people_history_index.joblib`), model `Production` từ MLflow, Conformal calibrator và SHAP `TreeExplainer` vào RAM 1 lần duy nhất; mỗi request chỉ tra cứu `O(1)` (`< 5 ms`) và transform 33 cột số sạch (`< 60 ms`).
-3. **Hội đồng hỏi:** *"Nếu người dùng nhập phim của đạo diễn mới hoặc thiếu thời lượng thì API có bị lỗi không?"*
-   - **Trả lời:** Không — `FeatureTransformer` giữ `NaN` chuẩn kèm cờ `is_debut_director = 1`, mô hình GBDT xử lý `NaN` nguyên bản, đồng thời `RealPredictionService` gắn thông báo minh bạch vào `PredictResponse.warnings` để UI hiển thị cảnh báo kèm khoảng tin cậy 80%.
+1. **Hội đồng hỏi:** *"Hệ thống của bạn khác gì một notebook chạy offline trên Colab?"*
+   - **Trả lời:** Toàn bộ luồng từ tra cứu DuckDB → `FeatureTransformer` (40 cột, 0 skew với notebook) → `IMDbRatingPredictorAdapter` (TabM + Jina v5 Nano + Conformal 80% + Top-5 occlusion factors) → lưu bảng `predictions` được đóng gói thành FastAPI + Streamlit 3 tab + MLflow qua Docker Compose 1 lệnh và kiểm định tự động 3 tầng CI.
+2. **Hội đồng hỏi:** *"Làm sao tránh việc mỗi request phải load lại model Jina v5 Nano hay quét lại lịch sử đạo diễn?"*
+   - **Trả lời:** FastAPI dùng `lifespan` gọi `RealPredictionService.startup()` đúng **1 lần duy nhất khi khởi động** để nạp `PeopleHistoryIndex` (tra cứu O(1) `< 5 ms`), checkpoint TabM và frozen Jina encoder vào RAM; kết hợp volume cache HuggingFace trong Docker Compose để không tải lại weights khi restart.
+3. **Hội đồng hỏi:** *"Nếu người dùng nhập phim mới năm 2026 của đạo diễn debut hoặc sai IMDb ID thì API phản hồi ra sao?"*
+   - **Trả lời:** Sai ID/tên phim trả rõ HTTP `404`; thiếu dữ liệu đầu vào trả `422`; chưa nạp model trả `503` (fail-closed, không bao giờ lộ `500` trần). Với phim debut hoặc thiếu `runtime_minutes`, pipeline giữ `NaN` chuẩn + gắn cảnh báo minh bạch trong `PredictResponse.warnings` để UI hiển thị kèm khoảng tin cậy 80%.

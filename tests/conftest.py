@@ -127,10 +127,18 @@ def seed_transformer_db(
     credits = [
         ("tt_tr3", "nm_dir", 1, "director"),
         ("tt_tr3", "nm_a1", 2, "actor"),
+        ("tt_tr3", "nm_dir", 3, "writer"),
         ("tt_val_2024", "nm_dir", 1, "director"),
         ("tt_val_2024", "nm_a1", 2, "actor"),
         ("tt_val_2024", "nm_a2", 3, "actress"),
+        ("tt_val_2024", "nm_w1", 4, "writer"),
         ("tt_test_2025", "nm_dir", 1, "director"),
+    ]
+    people = [
+        ("nm_dir", "Christopher Nolan", 1970, "writer,director,producer"),
+        ("nm_w1", "Jonathan Nolan", 1976, "writer,producer"),
+        ("nm_a1", "Cillian Murphy", 1976, "actor"),
+        ("nm_a2", "Emily Blunt", 1983, "actress"),
     ]
     wikis = [
         (
@@ -250,11 +258,13 @@ def seed_transformer_db(
         movies = list(reversed(movies))
         ratings = list(reversed(ratings))
         credits = list(reversed(credits))
+        people = list(reversed(people))
         wikis = list(reversed(wikis))
 
     conn.executemany("INSERT INTO movies_raw VALUES (?, ?, ?, ?, ?, ?)", movies)
     conn.executemany("INSERT INTO rating_snapshots VALUES (?, CAST(? AS DATE), ?, ?)", ratings)
     conn.executemany("INSERT INTO credits_raw VALUES (?, ?, ?, ?)", credits)
+    conn.executemany("INSERT INTO people_raw VALUES (?, ?, ?, ?)", people)
     conn.executemany(
         "INSERT INTO wiki_revisions VALUES "
         "(?, ?, ?, CAST(? AS DATE), ?, ?, ?, ?, ?, ?, ?, ?, 'wikidata_wikipedia')",
@@ -268,6 +278,8 @@ def make_single_val_movie() -> dict[str, Any]:
     return {
         "tconst": "tt_val_2024",
         "title": "Horizon 2024",
+        "primary_title": "Horizon 2024",
+        "original_title": "Horizon 2024",
         "release_year": 2024,
         "runtime_minutes": 140,
         "genres": "Drama,Sci-Fi",
@@ -330,6 +342,7 @@ def seed_synthetic_signal_db(
         ratings.append((tconst, "2025-01-01", round(rating, 3), 500 + i * 10))
         credits.append((tconst, director_id, 1, "director"))
         credits.append((tconst, actor_id, 2, "actor"))
+        credits.append((tconst, director_id, 3, "writer"))
         wikis.append(
             (
                 tconst,
@@ -350,6 +363,10 @@ def seed_synthetic_signal_db(
     conn.executemany("INSERT INTO movies_raw VALUES (?, ?, ?, ?, ?, ?)", movies)
     conn.executemany("INSERT INTO rating_snapshots VALUES (?, CAST(? AS DATE), ?, ?)", ratings)
     conn.executemany("INSERT INTO credits_raw VALUES (?, ?, ?, ?)", credits)
+    synth_people = [
+        (f"nm_dir_{k}", f"Director {k}", 1965 + k * 2, "director,writer") for k in range(10)
+    ] + [(f"nm_act_{k}", f"Actor {k}", 1975 + k, "actor") for k in range(12)]
+    conn.executemany("INSERT INTO people_raw VALUES (?, ?, ?, ?)", synth_people)
     conn.executemany(
         "INSERT INTO wiki_revisions VALUES "
         "(?, ?, ?, CAST(? AS DATE), ?, ?, ?, ?, ?, ?, ?, ?, 'wikidata_wikipedia')",

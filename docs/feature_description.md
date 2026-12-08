@@ -1,9 +1,10 @@
-# Feature Description — IMDb Processed Dataset (TV2 → TV3)
+# Feature Description — IMDb Processed Dataset (TV2 → TV3 / Jina + TabM)
 
-> **File dữ liệu:** `data/processed/imdb_processed.parquet` (1.10 MB) | `data/processed/imdb_processed.csv` (5.85 MB)  
-> **Nguồn đầu vào:** 16 cột chuẩn IMDb (`data/processed/imdb_tv1_tv2_fields_votes100.csv`, xuất từ 4 file `.tsv.gz` chính chủ IMDb qua `movierating.duckdb`)  
+> **File dữ liệu:** `data/processed/imdb_processed.parquet` (8.22 MB) | `data/processed/imdb_processed.csv` (23.01 MB)  
+> **Schema khóa cứng:** `data/processed/imdb_feature_schema.json` (đồng bộ 100% với Cell 6 của `notebooks/IMDb_Rating_Jina_TabM.ipynb`)  
+> **Nguồn đầu vào:** 16 trường chuẩn IMDb (`movies_raw`, `people_raw`, `credits_raw`, `rating_snapshots` từ 4 file `.tsv.gz` chính chủ IMDb qua `movierating.duckdb`)  
 > **Đơn vị quan sát (Granularity):** 1 dòng = 1 bộ phim (`tconst` duy nhất 100%)  
-> **Kích thước:** **54,456** dòng × **38 cột** (**5 cột Metadata** + **33 cột Feature `X`**)  
+> **Kích thước:** **54,456** dòng × **45 cột** (**5 cột Metadata** + **38 cột Tabular Feature `X`** + **2 cột Raw Text**)  
 > **Điều kiện lọc Cohort:** `titleType = 'movie'`, `isAdult = 0`, `startYear >= 2015`, `numVotes >= 100`, `averageRating ∈ [1.0, 10.0]`
 
 ---
@@ -13,9 +14,11 @@
 | Split | Phạm vi năm (`release_year`) | Số lượng phim | Tỉ lệ | Mục đích sử dụng |
 | :--- | :--- | ---: | ---: | :--- |
 | `train` | `2015 – 2023` | 42,654 | 78.33% | Huấn luyện mô hình |
-| `val` | `2024` | 5,056 | 9.28% | Chọn mô hình, ablation, tinh chỉnh siêu tham số |
+| `val` | `2024` | 5,056 | 9.28% | Chọn mô hình, EDA/feature selection, early stopping |
 | `test` | `2025` | 4,278 | 7.86% | Đánh giá cuối cùng (hold-out) |
 | `prospective` | `2026+` | 2,468 | 4.53% | Theo dõi thực tế tiền phát hành / hậu triển khai |
+
+*(Tùy chọn `--demo-limit N` trong CLI `movierating.preparation.transformer` cho phép gắn thêm tối đa `N` phim chưa đủ điều kiện năm `> 2025` với `split = 'demo'`, `target_rating = NaN`; mặc định `demo_limit = 0` để giữ 0% thiếu nhãn.)*
 
 ---
 
@@ -27,85 +30,81 @@ Các cột này chỉ dùng cho định danh, chia tập, gán nhãn mục tiêu
 | :-: | :--- | :--- | ---: | :--- | :--- |
 | 1 | `tconst` | `string` | 0.00% | 54,456 giá trị duy nhất (`tt...`) | Khóa định danh IMDb của phim. |
 | 2 | `release_year` | `int64` | 0.00% | `2015 – 2026` (TB `2020.32`) | Đổi tên từ `startYear`; dùng chia Temporal Split. |
-| 3 | `split` | `string` | 0.00% | `train`, `val`, `test`, `prospective` | Sinh từ `release_year` qua `assign_temporal_split()`. |
+| 3 | `split` | `object` | 0.00% | `train`, `val`, `test`, `prospective` | Sinh từ `release_year` qua `assign_temporal_split()`. |
 | 4 | `target_rating` | `float64` | 0.00% | `1.0 – 10.0` (TB `5.785`) | Đổi tên từ `averageRating` — **biến mục tiêu $y$ cần dự đoán**. |
 | 5 | `eval_num_votes` | `int64` | 0.00% | `100 – 1,739,613` (TB `6,846`) | Đổi tên từ `numVotes` — chỉ dùng phân tích lát cắt đánh giá hoặc `sample_weight`; **cấm đưa vào `X`** (leakage hậu chiếu). |
 
 ---
 
-## 3. Nhóm cột Feature `X` (33 cột — Hợp lệ tại thời điểm tiền phát hành `t₀`)
+## 3. Nhóm cột Tabular Feature `X` (38 cột — Hợp lệ tại thời điểm tiền phát hành `t₀`)
 
 ### 3.1. Đặc trưng thời lượng (1 cột)
 
 | # | Tên cột | Kiểu dữ liệu | Thiếu (%) | Miền giá trị thực tế | Logic xử lý (`preparation`) |
 | :-: | :--- | :--- | ---: | :--- | :--- |
-| 1 | `runtime_minutes` | `float64` | 1.31% | `30.0 – 359.0` (TB `101.81`) | Từ `runtimeMinutes`: ép kiểu số, làm tròn và gán `NaN` cho các ngoại lai ngoài khoảng hợp lệ `[30, 360]` phút. |
+| 1 | `runtime_minutes` | `float64` | 1.31% | `30.0 – 359.0` (TB `101.81`) | Từ `runtimeMinutes`: giữ giá trị trong khoảng hợp lệ `[30, 360]` phút rồi làm tròn; ngoài khoảng gán `NaN`. |
 
 ### 3.2. Đặc trưng thể loại — Multi-Hot Encoding (26 cột)
 
-Tách từ chuỗi đa thể loại `genres` (ví dụ `"Action,Adventure,Sci-Fi"`) sang 26 cột nhị phân `0/1` (`int64`, không có giá trị thiếu) ứng với danh mục thể loại chuẩn `IMDB_GENRES`. Một phim có thể mang giá trị `1` ở nhiều cột cùng lúc (thường 1–3 thể loại).
+Tách từ chuỗi đa thể loại `genres` (ví dụ `"Action,Adventure,Sci-Fi"`) sang 26 cột nhị phân `0/1` (`int64`, không có giá trị thiếu) ứng với danh mục thể loại chuẩn `IMDB_GENRES`:
 
-| # | Tên cột | Kiểu | Tỉ lệ `= 1` (%) | Ghi chú |
-| :-: | :--- | :--- | ---: | :--- |
-| 2 | `genre_Action` | `int64` | 12.79% | Phim hành động |
-| 3 | `genre_Adventure` | `int64` | 6.68% | Phim phiêu lưu |
-| 4 | `genre_Animation` | `int64` | 3.06% | Phim hoạt hình |
-| 5 | `genre_Biography` | `int64` | 4.91% | Phim tiểu sử |
-| 6 | `genre_Comedy` | `int64` | 27.03% | Phim hài |
-| 7 | `genre_Crime` | `int64` | 9.82% | Phim hình sự / tội phạm |
-| 8 | `genre_Documentary` | `int64` | 12.88% | Phim tài liệu (thường có điểm trung bình cao hơn mặt bằng chung) |
-| 9 | `genre_Drama` | `int64` | 47.13% | Phim chính kịch (phổ biến nhất) |
-| 10 | `genre_Family` | `int64` | 4.48% | Phim gia đình |
-| 11 | `genre_Fantasy` | `int64` | 4.00% | Phim giả tưởng |
-| 12 | `genre_Film_Noir` | `int64` | 0.00% | Giữ cố định để đồng nhất schema 26 thể loại IMDb |
-| 13 | `genre_Game_Show` | `int64` | 0.00% | Giữ cố định để đồng nhất schema 26 thể loại IMDb |
-| 14 | `genre_History` | `int64` | 3.49% | Phim lịch sử |
-| 15 | `genre_Horror` | `int64` | 13.90% | Phim kinh dị (thường có điểm trung bình thấp hơn mặt bằng chung) |
-| 16 | `genre_Music` | `int64` | 2.79% | Phim âm nhạc |
-| 17 | `genre_Musical` | `int64` | 0.81% | Phim nhạc kịch |
-| 18 | `genre_Mystery` | `int64` | 6.65% | Phim trinh thám / bí ẩn |
-| 19 | `genre_News` | `int64` | 0.08% | Phim thời sự / phóng sự |
-| 20 | `genre_Romance` | `int64` | 10.83% | Phim lãng mạn |
-| 21 | `genre_Sci_Fi` | `int64` | 3.74% | Phim khoa học viễn tưởng |
-| 22 | `genre_Short` | `int64` | 0.00% | Bằng 0 vì cohort lọc `titleType = 'movie'`; giữ cố định schema |
-| 23 | `genre_Sport` | `int64` | 1.93% | Phim thể thao |
-| 24 | `genre_Talk_Show` | `int64` | 0.01% | Talk show điện ảnh |
-| 25 | `genre_Thriller` | `int64` | 15.95% | Phim giật gân |
-| 26 | `genre_War` | `int64` | 1.27% | Phim chiến tranh |
-| 27 | `genre_Western` | `int64` | 0.44% | Phim miền Tây |
+`genre_Action`, `genre_Adventure`, `genre_Animation`, `genre_Biography`, `genre_Comedy`, `genre_Crime`, `genre_Documentary`, `genre_Drama`, `genre_Family`, `genre_Fantasy`, `genre_Film_Noir`, `genre_Game_Show`, `genre_History`, `genre_Horror`, `genre_Music`, `genre_Musical`, `genre_Mystery`, `genre_News`, `genre_Romance`, `genre_Sci_Fi`, `genre_Short`, `genre_Sport`, `genre_Talk_Show`, `genre_Thriller`, `genre_War`, `genre_Western`.
 
 ### 3.3. Đặc trưng lịch sử Đạo diễn & Top-3 Diễn viên `as-of t₀` (6 cột)
 
-Tổng hợp từ bảng nhân sự (`nconst`, `ordering`, `category`) kết hợp lịch sử điểm các phim **đã phát hành trước đó nghiêm ngặt** (`prev_start_year < current_start_year`) và đạt chuẩn `numVotes >= 100` (qua `compute_director_history_asof` và `compute_cast_history_asof`). Cơ chế này đảm bảo **không rò rỉ thông tin từ chính bộ phim đang xét hay phim tương lai**.
+Tổng hợp từ bảng nhân sự (`nconst`, `ordering`, `category`) kết hợp lịch sử điểm các phim **đã phát hành trước đó nghiêm ngặt** (`prev_release_year < current_release_year`), `averageRating ∈ [1.0, 10.0]` và `numVotes >= 100`. Đạo diễn chọn theo `credit_rank = 1` (`ORDER BY min(coalesce(ordering, 2147483647)), nconst`); Top-3 diễn viên chọn `credit_rank <= 3` và tính **trung bình có trọng số theo số phim trước đó** (`sum(prev_sum) / sum(prev_n)`), khớp tuyệt đối (`atol=1e-12`) với Cell 6 của `notebooks/IMDb_Rating_Jina_TabM.ipynb`.
 
 | # | Tên cột | Kiểu dữ liệu | Thiếu (%) | Miền giá trị thực tế | Logic tính & Ý nghĩa |
 | :-: | :--- | :--- | ---: | :--- | :--- |
-| 28 | `director_prev_movies_count` | `int64` | 0.00% | `0 – 40` (TB `1.01`) | Tổng số phim hợp lệ trước đó của đạo diễn (`category = 'director'`). |
-| 29 | `director_prev_avg_rating` | `float64` | 61.63% | `1.00 – 9.30` (TB `5.796`) | Điểm IMDb trung bình các phim trước đó của đạo diễn; `NaN` nếu là đạo diễn mới (chưa có phim trước trong cohort). |
-| 30 | `is_debut_director` | `int64` | 0.00% | `0 / 1` (61.63% là `1`) | Cờ nhị phân `= 1` khi `director_prev_movies_count == 0`, giúp mô hình phân biệt thiếu dữ liệu do đạo diễn mới. |
-| 31 | `cast_top3_prev_movies_sum` | `int64` | 0.00% | `0 – 239` (TB `9.36`) | Tổng số phim hợp lệ trước đó của tối đa 3 diễn viên chính (`category ∈ {'actor', 'actress'}`, chọn theo `ordering` nhỏ nhất). |
-| 32 | `cast_top3_prev_avg_rating` | `float64` | 30.73% | `1.10 – 9.40` (TB `5.701`) | Điểm IMDb trung bình lịch sử của top 3 diễn viên chính; `NaN` nếu cả 3 đều chưa có phim trước trong cohort. |
+| 28 | `director_prev_movies_count` | `int64` | 0.00% | `0 – 35` (TB `0.949`) | Số phim hợp lệ trước đó của đạo diễn chính (`credit_rank = 1`). |
+| 29 | `director_prev_avg_rating` | `float64` | 62.66% | `1.00 – 9.30` (TB `5.799`) | Điểm IMDb TB các phim trước đó của đạo diễn chính; `NaN` nếu là đạo diễn mới. |
+| 30 | `is_debut_director` | `int64` | 0.00% | `0 / 1` (62.66% là `1`) | Cờ nhị phân `= 1` khi `director_prev_movies_count == 0`. |
+| 31 | `cast_top3_prev_movies_sum` | `int64` | 0.00% | `0 – 239` (TB `9.362`) | Tổng số phim hợp lệ trước đó của tối đa 3 diễn viên chính (`actor`/`actress`, `credit_rank <= 3`). |
+| 32 | `cast_top3_prev_avg_rating` | `float64` | 30.73% | `1.10 – 9.40` (TB `5.694`) | Điểm IMDb TB **có trọng số** (`sum(prev_sum) / sum(prev_n)`) của top-3 diễn viên; `NaN` nếu cả 3 chưa có phim trước. |
 | 33 | `is_debut_cast` | `int64` | 0.00% | `0 / 1` (30.73% là `1`) | Cờ nhị phân `= 1` khi `cast_top3_prev_movies_sum == 0`. |
 
+### 3.4. Đặc trưng tuổi nhân sự tại thời điểm phát hành (5 cột — `AGE_COLUMNS`)
+
+Tính từ `release_year - birth_year` (từ `people_raw`), chỉ giữ giá trị hợp lệ trong `[0, 110]`; ngoài khoảng hoặc thiếu `birth_year` gán `NaN`.
+
+| # | Tên cột | Kiểu dữ liệu | Thiếu (%) | Miền giá trị thực tế | Logic tính & Ý nghĩa |
+| :-: | :--- | :--- | ---: | :--- | :--- |
+| 34 | `director_age` | `float64` | 61.30% | `10.0 – 109.0` (TB `47.581`) | Tuổi đạo diễn chính (`credit_rank = 1`) khi phim phát hành. |
+| 35 | `writer_age` | `float64` | 70.45% | `13.0 – 110.0` (TB `47.841`) | Tuổi biên kịch chính (`role = 'writer'`, `credit_rank = 1`) khi phim phát hành. |
+| 36 | `cast_top3_avg_age` | `float64` | 28.77% | `6.0 – 110.0` (TB `42.502`) | Tuổi trung bình của top-3 diễn viên chính có `birth_year` hợp lệ. |
+| 37 | `cast_top3_min_age` | `float64` | 28.77% | `5.0 – 110.0` (TB `36.320`) | Tuổi nhỏ nhất trong top-3 diễn viên chính. |
+| 38 | `cast_top3_max_age` | `float64` | 28.77% | `6.0 – 110.0` (TB `49.029`) | Tuổi lớn nhất trong top-3 diễn viên chính. |
+
 ---
 
-## 4. Truy vết từ 16 cột thô ban đầu (Lineage Summary)
+## 4. Nhóm cột Raw Text (2 cột — Phục vụ Jina v5 Nano bên trong Model TV3)
 
-| Nhóm cột gốc (16 cột) | Xử lý trong `preparation` | Lý do |
+TV2 **không bỏ các trường string và không tự thực hiện text embedding** ở tầng Data Preparation. Thay vào đó, TV2 đóng gói nguyên trạng ngữ nghĩa từ `primaryTitle`, `originalTitle`, `genres`, `primaryName`, `primaryProfession` thành 2 cột văn bản có cấu trúc (0% null) khớp tuyệt đối định dạng Cell 6 để truyền thẳng vào `IMDbRatingPredictor.predict()` của TV3:
+
+| # | Tên cột | Kiểu dữ liệu | Thiếu (%) | Định dạng chuẩn |
+| :-: | :--- | :--- | ---: | :--- |
+| 39 | `primary_title` | `string` | 0.00% | `coalesce(primaryTitle, 'Unknown')` |
+| 40 | `movie_text` | `string` | 0.00% | `Title: <primaryTitle> \| Original title: <originalTitle> \| Genres: <genres> \| Director: <director_text> \| Writer: <writer_text> \| Cast: <cast_text>` (mỗi nhân sự dạng `primaryName (primaryProfession)` hoặc `primaryName` nếu thiếu nghề; top-3 cast ngăn cách bằng `; `; giá trị thiếu dùng `'Unknown'`). |
+
+---
+
+## 5. Truy vết từ 16 trường thô ban đầu (Lineage Summary)
+
+| Nhóm cột gốc (16 trường) | Xử lý trong `preparation` | Lý do |
 | :--- | :--- | :--- |
-| `tconst`, `startYear`, `averageRating`, `numVotes` | Chuyển thành 5 cột Metadata (`tconst`, `release_year`, `split`, `target_rating`, `eval_num_votes`) | Tách rõ khóa định danh, split, nhãn $y$ và biến chỉ dùng đánh giá; chặn leakage. |
-| `runtimeMinutes` | Làm sạch thành `runtime_minutes` (1 cột) | Loại giá trị bất thường ngoài `[30, 360]` phút. |
-| `genres` | Mở rộng thành 26 cột `genre_*` | Mã hóa đa nhãn cho mô hình bảng. |
-| `nconst`, `ordering`, `category` | Nén từ dạng 1-N thành 6 cột lịch sử `as-of t₀` | Biến mã định danh nhân sự thành tín hiệu năng lực quá khứ có tính tổng quát hóa. |
-| `titleType`, `isAdult` | Loại bỏ | Hằng số (100% `'movie'` và `0`), phương sai bằng 0. |
-| `primaryTitle`, `originalTitle` | Loại bỏ | Chuỗi định danh gần như duy nhất cho mỗi phim, gây học vẹt trên mô hình bảng. |
-| `primaryName`, `birthYear`, `primaryProfession` | Loại bỏ khỏi bộ 33 cột lõi | Thuộc tính mức cá nhân 1-N chưa nằm trong contract lõi TV2 → TV3 (có thể mở rộng thêm feature tuổi đạo diễn/diễn viên ở vòng cải tiến sau). |
+| `tconst`, `startYear`, `averageRating`, `numVotes` | 5 cột Metadata (`tconst`, `release_year`, `split`, `target_rating`, `eval_num_votes`) | Tách rõ khóa định danh, split, nhãn $y$ và biến đánh giá; chặn leakage. |
+| `runtimeMinutes` | Làm sạch thành `runtime_minutes` (1 cột) | Loại ngoại lai ngoài `[30, 360]` phút. |
+| `genres` | 26 cột multi-hot `genre_*` + giữ nguyên trong `movie_text` | Vừa cấp tín hiệu bảng rõ ràng vừa giữ ngữ nghĩa thể loại cho text encoder. |
+| `nconst`, `ordering`, `category` | 6 cột lịch sử `as-of t₀` + xếp hạng chọn `director` (rank 1), `writer` (rank 1), `cast` (top 3) | Nén quan hệ 1-N chống leakage & đồng bộ thứ tự credit với model TV3. |
+| `birthYear` | 5 cột tuổi nhân sự `AGE_COLUMNS` trong `[0, 110]` | Tín hiệu kinh nghiệm/nhóm tuổi nhân sự tiền phát hành. |
+| `primaryTitle`, `originalTitle`, `primaryName`, `primaryProfession` | Ghép thành `primary_title` và `movie_text` | Giữ trọn thông tin string theo yêu cầu TV3 để `IMDbRatingPredictor` chạy frozen Jina v5 Nano embedding ở bước model inference. |
+| `titleType`, `isAdult` | Lọc cohort (`'movie'`, `0`) rồi loại khỏi `X` | Hằng số phương sai 0 sau lọc cohort. |
 
 ---
 
-## 5. Lưu ý kỹ thuật khi TV3 sử dụng bộ dữ liệu
+## 6. Lưu ý kỹ thuật khi sử dụng ở TV3 / TV4 / TV5
 
-* **Tách `X` và `y`:** Dùng trực tiếp `extract_feature_matrix(df)` trong `src/movierating/preparation/cohort.py` để lấy đúng 33 cột `X` sạch và tự động kiểm tra chống leakage.
-* **Xử lý `NaN`:** Có 3 cột feature chứa `NaN` có chủ đích (`runtime_minutes`: 1.31%, `director_prev_avg_rating`: 61.63%, `cast_top3_prev_avg_rating`: 30.73%).
-  * **LightGBM / XGBoost / CatBoost:** Xử lý `NaN` nguyên bản (native) kết hợp cùng 2 cờ `is_debut_director`, `is_debut_cast` — không cần impute.
-  * **RandomForest / Linear Models:** Bắt buộc bọc `SimpleImputer(strategy="median")` trong `sklearn.pipeline.Pipeline` và chỉ `fit` trên tập `train` (`split == 'train'`).
+* **Tách ma trận `X`:**
+  * Mô hình bảng thuần (LightGBM / XGBoost / CatBoost / Ridge): dùng `extract_feature_matrix(df)` (mặc định `include_text=False`) → đúng **38 cột số**.
+  * Mô hình đa phương thức TV3 (`IMDbRatingPredictor.predict(movies)` — `E02_Jina_TabM` / `E01_TabM`): dùng `extract_feature_matrix(df, include_text=True)` (batch) hoặc trực tiếp output của `FeatureTransformer.transform_single_movie()` (serving) → đúng **40 cột** (38 tabular + `primary_title` + `movie_text`).
+* **Tiền xử lý cấp mô hình (đã nằm trong artifact TV3):** Lọc 38 → 32 cột EDA, sinh 3 cờ thiếu (`is_runtime_missing`, `is_director_age_missing`, `is_cast_age_missing`), median imputation, z-score standardization và Jina v5 Nano embedding (256 chiều) được thực hiện bên trong `IMDbRatingPredictor` bằng `tabular_preprocessing.npz` và `text_preprocessing.npz` — **không fit lại ở bước serving**.

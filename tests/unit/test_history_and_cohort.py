@@ -146,22 +146,107 @@ def test_hist_ac03_probe_cast_full_career_before_topk_and_dedup() -> None:
     assert rows_2022.iloc[0]["is_debut_cast"] == 0
 
 
-def test_hist_ac03_probe_codirector_aggregation_and_dedup() -> None:
-    """[AC-03][CoDirector-Dedup] Co-directors aggregate to 1 row/movie without double count."""
+def test_hist_ac02_probe_cast_weighted_pooled_average_matches_notebook() -> None:
+    """[AC-02][Cast-Weighted-Pooled] cast_top3_prev_avg_rating uses sum(prev_sum)/sum(prev_n)."""
+    df = pd.DataFrame(
+        [
+            # Actor A has 2 prior movies rated 8.0 each (prev_n=2, prev_sum=16.0)
+            {
+                "tconst": "tt_a1",
+                "nconst": "nm_a",
+                "category": "actor",
+                "ordering": 1,
+                "start_year": 2018,
+                "average_rating": 8.0,
+                "num_votes": 500,
+            },
+            {
+                "tconst": "tt_a2",
+                "nconst": "nm_a",
+                "category": "actor",
+                "ordering": 1,
+                "start_year": 2019,
+                "average_rating": 8.0,
+                "num_votes": 500,
+            },
+            # Actor B has 1 prior movie rated 5.0 (prev_n=1, prev_sum=5.0)
+            {
+                "tconst": "tt_b1",
+                "nconst": "nm_b",
+                "category": "actress",
+                "ordering": 1,
+                "start_year": 2020,
+                "average_rating": 5.0,
+                "num_votes": 500,
+            },
+            # Target movie in 2022 stars A (rank 1) and B (rank 2)
+            {
+                "tconst": "tt_target",
+                "nconst": "nm_a",
+                "category": "actor",
+                "ordering": 1,
+                "start_year": 2022,
+                "average_rating": 7.5,
+                "num_votes": 500,
+            },
+            {
+                "tconst": "tt_target",
+                "nconst": "nm_b",
+                "category": "actress",
+                "ordering": 2,
+                "start_year": 2022,
+                "average_rating": 7.5,
+                "num_votes": 500,
+            },
+        ]
+    )
+
+    out = compute_cast_history_asof(df, top_k=3, min_num_votes=100)
+    target = out.loc[out["tconst"] == "tt_target"].iloc[0]
+
+    # Weighted pooled mean: (16.0 + 5.0) / (2 + 1) = 7.0 (NOT unweighted mean (8.0 + 5.0) / 2 = 6.5)
+    assert target["cast_top3_prev_movies_sum"] == 3
+    assert target["cast_top3_prev_avg_rating"] == pytest.approx(7.0)
+    assert target["is_debut_cast"] == 0
+
+
+def test_hist_ac03_probe_codirector_selects_rank1_only_with_nconst_tiebreak() -> None:
+    """[AC-02][CoDirector-Rank1] Only 1st-billed director (ORDER BY ordering, nconst) is used."""
     df = pd.DataFrame(
         [
             {
                 "tconst": "tt_2020",
                 "nconst": "nm_d1",
                 "category": "director",
+                "ordering": 1,
                 "start_year": 2020,
                 "average_rating": 8.0,
                 "num_votes": 300,
             },
             {
+                "tconst": "tt_2019",
+                "nconst": "nm_d2",
+                "category": "director",
+                "ordering": 1,
+                "start_year": 2019,
+                "average_rating": 5.0,
+                "num_votes": 300,
+            },
+            {
+                "tconst": "tt_2021",
+                "nconst": "nm_d2",
+                "category": "director",
+                "ordering": 1,
+                "start_year": 2021,
+                "average_rating": 5.0,
+                "num_votes": 300,
+            },
+            # Target 2023 co-directed by nm_d1 (ordering=1) and nm_d2 (ordering=2)
+            {
                 "tconst": "tt_2023",
                 "nconst": "nm_d1",
                 "category": "director",
+                "ordering": 1,
                 "start_year": 2023,
                 "average_rating": 7.0,
                 "num_votes": 300,
@@ -170,6 +255,7 @@ def test_hist_ac03_probe_codirector_aggregation_and_dedup() -> None:
                 "tconst": "tt_2023",
                 "nconst": "nm_d1",
                 "category": "director",
+                "ordering": 3,
                 "start_year": 2023,
                 "average_rating": 7.0,
                 "num_votes": 300,
@@ -178,6 +264,7 @@ def test_hist_ac03_probe_codirector_aggregation_and_dedup() -> None:
                 "tconst": "tt_2023",
                 "nconst": "nm_d2",
                 "category": "director",
+                "ordering": 2,
                 "start_year": 2023,
                 "average_rating": 7.0,
                 "num_votes": 300,
@@ -190,7 +277,7 @@ def test_hist_ac03_probe_codirector_aggregation_and_dedup() -> None:
 
     assert len(rows_2023) == 1
     assert rows_2023.iloc[0]["director_prev_movies_count"] == 1
-    assert rows_2023.iloc[0]["director_prev_avg_rating"] == 8.0
+    assert rows_2023.iloc[0]["director_prev_avg_rating"] == pytest.approx(8.0)
     assert rows_2023.iloc[0]["is_debut_director"] == 0
 
 

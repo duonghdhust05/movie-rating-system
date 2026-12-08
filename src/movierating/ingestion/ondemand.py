@@ -21,9 +21,9 @@ def fetch_movie_ondemand(
     *,
     db_conn: Any = None,
 ) -> dict[str, Any]:
-    """Tra cuu metadata IMDb + credits (director/cast) cua 1 phim tu DuckDB.
+    """Tra cuu metadata IMDb + credits (director/writer/cast) + people cua 1 phim tu DuckDB.
 
-    Phuc vu `FeatureTransformer.transform_single_movie()` theo contract 33 features IMDb sach.
+    Phuc vu `FeatureTransformer.transform_single_movie()` theo contract 38 tabular + 2 text.
     """
     clean_id = imdb_id.strip() if imdb_id and imdb_id.strip() else None
     clean_title = title.strip() if title and title.strip() else None
@@ -83,32 +83,62 @@ def fetch_movie_ondemand(
             SELECT nconst, ordering, category
             FROM credits_raw
             WHERE tconst = ?
-            ORDER BY COALESCE(ordering, 999999) ASC
+            ORDER BY COALESCE(ordering, 2147483647) ASC, nconst ASC
             """,
             [tconst],
         ).fetchall()
 
         director_nconsts: list[str] = []
+        writer_nconsts: list[str] = []
         cast_nconsts: list[str] = []
         for nconst, _ordering, category in credit_rows:
             if not nconst:
                 continue
+            nid = str(nconst).strip()
+            if not nid:
+                continue
             cat = str(category).strip().lower()
-            if cat == "director" and nconst not in director_nconsts:
-                director_nconsts.append(str(nconst))
-            elif cat in ("actor", "actress") and nconst not in cast_nconsts:
-                cast_nconsts.append(str(nconst))
+            if cat == "director" and nid not in director_nconsts:
+                director_nconsts.append(nid)
+            elif cat == "writer" and nid not in writer_nconsts:
+                writer_nconsts.append(nid)
+            elif cat in ("actor", "actress") and nid not in cast_nconsts:
+                cast_nconsts.append(nid)
+
+        selected_nconsts = list(
+            dict.fromkeys(director_nconsts[:1] + writer_nconsts[:1] + cast_nconsts[:3])
+        )
+        people_meta: dict[str, dict[str, Any]] = {}
+        if selected_nconsts:
+            placeholders = ", ".join("?" for _ in selected_nconsts)
+            people_rows = conn.execute(
+                f"""
+                SELECT nconst, primary_name, birth_year, primary_profession
+                FROM people_raw
+                WHERE nconst IN ({placeholders})
+                """,
+                selected_nconsts,
+            ).fetchall()
+            for p_nconst, p_name, p_birth, p_prof in people_rows:
+                people_meta[str(p_nconst).strip()] = {
+                    "primary_name": p_name,
+                    "birth_year": int(p_birth) if p_birth is not None else None,
+                    "primary_profession": p_prof,
+                }
 
         return {
             "tconst": str(tconst),
             "title": str(primary_title),
+            "primary_title": str(primary_title),
             "original_title": original_title,
             "release_year": int(start_year) if start_year is not None else release_year,
             "start_year": int(start_year) if start_year is not None else release_year,
             "runtime_minutes": runtime_minutes,
             "genres": genres,
             "director_nconsts": director_nconsts,
+            "writer_nconsts": writer_nconsts,
             "cast_nconsts": cast_nconsts,
+            "people_meta": people_meta,
             "as_of_date": as_of_date,
             "data_source": "imdb_tsv",
             "from_cache": True,

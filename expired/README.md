@@ -1,17 +1,21 @@
-# Archive — Phiên bản kế hoạch cũ (Multi-Source 92 Features & Multi-Config Ablation)
+# Archive — Lưu trữ các phiên bản kế hoạch cũ (`v1.0` & `v2.0`)
 
-Thư mục này lưu giữ nguyên trạng **phiên bản kế hoạch cũ** và **toàn bộ thành quả của phiên bản cũ** (thu thập đa nguồn Wikipedia/Wikidata/IMDb AKAs/TMDB, 92 features, Plot Embeddings PCA, và Ablation Study 4 config A/B/C/D), được tách ra vào ngày **2026-12-08** khi dự án chốt chuyển sang **kế hoạch mới: 1 cấu hình duy nhất từ bộ 33 features IMDb sạch (`imdb_processed.parquet` / `.csv`)**.
+Thư mục này lưu giữ nguyên trạng các phiên bản kế hoạch trước đây để đối chiếu lịch sử thiết kế hoặc khôi phục khi cần:
 
-Cấu trúc bên trong `expired/` giữ nguyên cây thư mục gốc để dễ đối chiếu hoặc khôi phục khi cần:
+1. **Phiên bản `v1.0` (lưu trữ `2026-12-08`):** Kiến trúc đa nguồn (Wikipedia/Wikidata/IMDb AKAs/TMDB), 92 features, Plot Embeddings PCA và Ablation Study 4 config A/B/C/D.
+2. **Phiên bản `v2.0` (lưu trữ `2026-12-09`):** Kiến trúc thuần bảng 33 cột IMDb (bỏ trường string & `birthYear`) + 4 họ GBDT/RF + Optuna tuning — đã được thay thế bởi **v3.0 (IMDb 38 Tabular + 2 Raw Text · Frozen Jina v5 Nano × TabM)** xem tại [docs/SRS.md](../docs/SRS.md).
 
-| Thư mục trong `expired/` | Nội dung đã lưu trữ từ kế hoạch cũ |
-| :--- | :--- |
-| `expired/docs/` | `FEATURE_DICTIONARY.md` (92 features), `SRS.md` (bản cũ), `adr/0001-multi-source-ingestion-and-resolution.md`, toàn bộ 6 playbook bản cũ (`HEAD`) gồm bản TV3/TV4 có Ablation 4 config |
-| `expired/docs/reports/` | Các báo cáo cũ: `ablation_imdb_akas_val2024.json`, `ablation_wikidata_extended_val2024.json`, `acquisition_stats.json`, `data_funnel.json`, `refactor_*_scorecard.json`, `wikidata_extended_stats.json` |
-| `expired/data/processed/` | Các file dữ liệu đa nguồn/92 cột cũ: `feature_table.{parquet,csv}`, `feature_schema.json`, `fuzzy_audit_sample.csv`, `wikidata_processed.*`, `wikipedia_asof_processed.*`, `imdb_wikidata_processed_data.*` |
-| `expired/models/` | `pca_model.joblib` (Plot Embeddings PCA), `people_history_index.joblib`, `people_history_latest.parquet` (bản dựng theo bảng ghép Wiki+IMDb cũ) |
-| `expired/scripts/` | `eval_refactor_scorecard.py` (script chấm 4 trục cho kiến trúc ADR-0001 cũ) |
-| `expired/src/movierating/` | Các connector/feature block/ablation đa nguồn cũ (`ingestion/{wikidata,wikidata_extended,wikipedia,tmdb,imdb_akas,batch_runner,pipeline,ondemand}.py`, `preparation/{akas_features,matching,text_features,wikidata_extended_features,transformer}.py`, `modeling/ablation.py`) |
-| `expired/tests/` | Các test đặc thù cho pipeline đa nguồn cũ và bản snapshot các test contract/ml_invariant trước khi tinh gọn sang bộ 33 features IMDb |
+| Thư mục / Tệp trong `expired/` | Phiên bản | Nội dung đã lưu trữ |
+| :--- | :---: | :--- |
+| `expired/docs/` | `v1.0` | `FEATURE_DICTIONARY.md` (92 features), `SRS.md` v1.0, `adr/0001-multi-source-ingestion-and-resolution.md`, toàn bộ 6 playbook v1.0 |
+| `expired/docs_v2/` | `v2.0` | `SRS.md` v2.0 (33 features + GBDT/Optuna) và các playbook v2.0 (`00_MASTER_GUIDE`, `TV1`, `TV2`, `TV4`, `TV5`) |
+| `expired/docs/reports/` | `v1.0` | `ablation_imdb_akas_val2024.json`, `ablation_wikidata_extended_val2024.json`, `acquisition_stats.json`, `data_funnel.json`, `refactor_*_scorecard.json`, `wikidata_extended_stats.json` |
+| `expired/data/processed/` | `v1.0` | `feature_table.{parquet,csv}`, `feature_schema.json`, `fuzzy_audit_sample.csv`, `wikidata_processed.*`, `wikipedia_asof_processed.*`, `imdb_wikidata_processed_data.*` |
+| `expired/models/` | `v1.0` | `pca_model.joblib` (Plot Embeddings PCA), `people_history_*` (bản ghép Wiki+IMDb cũ) |
+| `expired/scripts/` | `v1.0` | `eval_refactor_scorecard.py` |
+| `expired/src/movierating/ingestion/` | `v1.0` | Connector đa nguồn cũ (`wikidata*`, `wikipedia`, `tmdb`, `imdb_akas`, `batch_runner`, `pipeline`, `ondemand`) |
+| `expired/src/movierating/preparation/` | `v1.0–v2.0` | `akas_features.py`, `matching.py`, `text_features.py`, `wikidata_extended_features.py`, `transformer.py` (v1.0), `cleaners.py` (bản còn Budget/FX & `normalize_title`) |
+| `expired/src/movierating/modeling/` | `v1.0–v2.0` | `ablation.py` (v1.0), `tune.py`, `baselines_v2_stub.py`, `train_v2_stub.py` (stub GBDT/Optuna v2.0) |
+| `expired/tests/` | `v1.0` | Các test đặc thù cho pipeline đa nguồn cũ và snapshot test trước tinh gọn |
 
-> **Lưu ý:** `pyproject.toml` (`ruff`) và `pytest` (`testpaths = ["tests"]`) đã loại trừ `expired/` nên thư mục này hoàn toàn không ảnh hưởng tới quá trình chạy code, lint hay test của kế hoạch mới.
+> **Lưu ý:** `pyproject.toml` (`ruff`) và `pytest` (`testpaths = ["tests"]`) đã loại trừ `expired/` nên thư mục này hoàn toàn không ảnh hưởng tới quá trình chạy code, lint hay test hiện hành.

@@ -20,10 +20,17 @@ NON_FEATURE_METADATA_COLUMNS: frozenset[str] = frozenset(
         "eval_num_votes",
     }
 )
+TEXT_FEATURE_COLUMNS: frozenset[str] = frozenset(
+    {
+        "primary_title",
+        "movie_text",
+    }
+)
 _FORBIDDEN_LOWER: frozenset[str] = frozenset(
     {col.lower() for col in FORBIDDEN_LEAKAGE_COLUMNS} | {"eval_num_votes"}
 )
 _METADATA_LOWER: frozenset[str] = frozenset(col.lower() for col in NON_FEATURE_METADATA_COLUMNS)
+_TEXT_LOWER: frozenset[str] = frozenset(col.lower() for col in TEXT_FEATURE_COLUMNS)
 
 
 def filter_valid_cohort(
@@ -107,9 +114,19 @@ def assert_no_forbidden_columns(feature_df: pd.DataFrame) -> None:
         raise ValueError(f"Forbidden leakage columns detected in features X: {violations}")
 
 
-def extract_feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
-    """Tach ma tran dac trung X sach (bo metadata/label) va tu chay assert_no_forbidden_columns."""
-    feature_cols = [col for col in df.columns if str(col).strip().lower() not in _METADATA_LOWER]
+def extract_feature_matrix(
+    df: pd.DataFrame,
+    *,
+    include_text: bool = False,
+) -> pd.DataFrame:
+    """Tach ma tran dac trung X sach (bo metadata/label) va tu chay assert_no_forbidden_columns.
+
+    Mac dinh (`include_text=False`) tra ve ma tran so thuan (38 cot tabular).
+    Dat `include_text=True` de giu them 2 cot van ban (`primary_title`, `movie_text`) cho
+    mo hinh da phuong thuc (Jina + TabM).
+    """
+    excluded = _METADATA_LOWER if include_text else (_METADATA_LOWER | _TEXT_LOWER)
+    feature_cols = [col for col in df.columns if str(col).strip().lower() not in excluded]
     feature_x = df[feature_cols].copy()
     assert_no_forbidden_columns(feature_x)
     return feature_x

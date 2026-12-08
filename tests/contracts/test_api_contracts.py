@@ -108,16 +108,16 @@ def test_ui_coverage_status_and_tracking_helpers(tmp_path: Path) -> None:
     from ui.app import collect_analytics_images, coverage_status, summarize_tracking_metrics
 
     assert coverage_status({"actual_rating": 7.5, "ci_lower": 7.0, "ci_upper": 8.0}) == (
-        "Trong khoảng"
+        "Within interval"
     )
     assert coverage_status({"actual_rating": 8.5, "ci_lower": 7.0, "ci_upper": 8.0}) == (
-        "Ngoài khoảng"
+        "Outside interval"
     )
     assert coverage_status({"actual_rating": None, "ci_lower": 7.0, "ci_upper": 8.0}) == (
-        "Chưa có điểm thật"
+        "No actual rating yet"
     )
     assert coverage_status({"actual_rating": 7.5, "ci_lower": None, "ci_upper": 8.0}) == (
-        "Chưa có khoảng dự đoán"
+        "No prediction interval"
     )
 
     history = pd.DataFrame(
