@@ -39,7 +39,7 @@ You review whether a PR's tests actually cover the changed behavior.
 ### 3. Test Quality
 
 - prefer concrete value/probability assertions over `is not None` or `assert True`
-- flag flaky or order-dependent tests (must pass under `pytest-randomly`)
+- flag flaky or order-dependent tests (must use isolated fixtures and pinned seeds)
 - verify zero mocking of internal statistical formulas or contracts
 
 ### 4. Coverage Gaps

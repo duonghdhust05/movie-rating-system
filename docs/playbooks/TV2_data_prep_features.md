@@ -1,8 +1,11 @@
 # Playbook TV2 — Data Preparation & Feature Engineering
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.2 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md) | **Audit ngưỡng `>= 100`:** [cohort_threshold_report.md](../reports/cohort_threshold_report.md)
 > **Nhánh Git gợi ý:** `feat/tv2-data-prep-features`
 > **Thư mục sở hữu:** [src/movierating/preparation/](../../src/movierating/preparation/)
+>
+> **Cập nhật phạm vi chính thức (2026-12-08 — Kế hoạch 1-Config IMDb 33 Features):**
+> TV2 bàn giao duy nhất bộ **`data/processed/imdb_processed.parquet` / `.csv`** (54,456 dòng × 38 cột = 5 metadata + 33 features IMDb sạch) kèm `imdb_feature_schema.json`, `models/people_history_*`, và báo cáo chứng minh ngưỡng `MIN_NUM_VOTES = 100` ([cohort_threshold_report.md](../reports/cohort_threshold_report.md)). Các module đa nguồn cũ (`matching.py`, `text_features.py`, `akas_features.py`, `wikidata_extended_features.py`) và artifact 92 cột đã được lưu trữ tại `expired/`.
 
 ---
 
@@ -46,7 +49,7 @@ Các file stub trong `src/movierating/preparation/` đã tạo sẵn. Bạn có 
    - Hàm `clean_runtime()` giữ giá trị trong `[30, 360]` phút.
 2. **Code [src/movierating/preparation/matching.py](../../src/movierating/preparation/matching.py):** Viết trước Entity Resolution 2 tầng trên DataFrame giả lập.
 3. **Code [src/movierating/preparation/history_features.py](../../src/movierating/preparation/history_features.py):** Viết trước hàm tính Historical Cast/Crew Features `as-of t₀` dùng DuckDB/Polars window function (`OVER (PARTITION BY nconst ORDER BY start_year, tconst ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)`).
-4. **Mở [tests/test_features.py](../../tests/test_features.py)**, gỡ `@pytest.mark.skip(...)` và chạy `uv run pytest tests/test_features.py -v` để kiểm chứng bộ **Automated Anti-Leakage Test**.
+4. **Chạy bộ 3-Tier Pipeline Gate của TV2:** `uv run pytest tests/unit/test_cleaners.py tests/unit/test_matching_logic.py tests/ml_invariants/test_anti_leakage.py -v` để kiểm chứng **Automated Anti-Leakage Test**.
 
 ---
 
@@ -84,9 +87,13 @@ Các file stub trong `src/movierating/preparation/` đã tạo sẵn. Bạn có 
   - Lấy `plot_summary` từ Wikipedia (bản `as-of t₀`). Nếu thiếu, dùng chuỗi `"<primary_title> - <genres>"`.
   - Dùng `sentence-transformers` (`all-MiniLM-L6-v2`) nén thành vector 384 chiều, sau đó dùng `PCA(n_components=16)` (**chỉ fit PCA trên tập `train <= 2023`** rồi transform cho `val/test`) tạo ra 16 cột `plot_emb_0`..`plot_emb_15`.
 
-- **Bước 2.3: Đóng gói `FeatureTransformer` ([src/movierating/preparation/transformer.py](../../src/movierating/preparation/transformer.py))**
-  - `fit_transform_batch(db_conn)`: chạy toàn bộ DB, lưu artifact phụ trợ (`models/pca_model.joblib`, `models/people_history_latest.parquet`) và xuất `data/processed/feature_table.parquet`.
-  - `transform_single_movie(raw_movie, db_conn)`: nhận dict từ `TV1.fetch_movie_ondemand()`, tra lịch sử đạo diễn/diễn viên trong DB tính đến `as_of_date`, áp dụng đúng bộ `cleaners` + `PCA` đã fit, trả về **đúng 1 dòng DataFrame khớp 100% tên và thứ tự cột với lúc train**.
+- **Bước 2.3: Đóng gói `FeatureTransformer` & Kiến trúc Plugin `FeatureBlock` ([ADR-0001](../adr/0001-multi-source-ingestion-and-resolution.md)) *(Đã hoàn thành Wave 2)***
+  - **Chuẩn sklearn `fit()` / `transform()` / `fit_transform()` ([transformer.py](../../src/movierating/preparation/transformer.py)):** Vector hóa toàn bộ pipeline static/history/text (bỏ `to_dict(orient="records")`), mã hóa `all-MiniLM-L6-v2` một lượt duy nhất (`single-pass` trong `fit_transform()`), đảm bảo train-serving skew `6.94e-17` trên dữ liệu thật (*Gladiator II*).
+  - **Multi-Source Entity Resolution & Survivorship ([matching.py](../../src/movierating/preparation/matching.py)):** Bổ sung `SourceMatchSpec`, `match_external_source()`, `reconcile_sources(require_as_of=True)` ghi nhận nguồn gốc từng trường (`field_provenance`) và tự động loại nguồn `supports_as_of = False` khỏi tầng Silver.
+  - **Plugin `FeatureBlock` Protocol (`extra_blocks=[...]` — 0 dòng sửa file core khi thêm nguồn):**
+    - [akas_features.py](../../src/movierating/preparation/akas_features.py) (`ImdbAkasFeatureBlock`): mặc định `include_count_features=False` chỉ xuất 7 cột sạch geo/festival (khóa cột đếm có `r_votes = 0.765`).
+    - [wikidata_extended_features.py](../../src/movierating/preparation/wikidata_extended_features.py) (`WikidataExtendedFeatureBlock`): mặc định `include_distributor_features=False` chỉ xuất 19 cột sạch (`wd_release_month/sin/cos` từ `MIN(P577)`, `wd_is_franchise`, 10 cột `wd_lang_*`, `wd_ext_budget_*`, `wd_ext_num_companies`), khóa nhóm `P750` có nguy cơ VOD proxy (`r_votes = 0.661`).
+  - **Ghi chú tối ưu Wave 3 (Latency Serving):** Hiện `transform_single_movie()` trên `Gladiator II` mất `~1.35s` do quét `people_history_latest.parquet` chưa đánh index; ở Wave 3 cần pre-index dict theo `nconst` khi khởi động FastAPI để hạ xuống `< 60ms`.
 
 ### Wave 3 — Tối ưu hiệu năng & Cơ chế linh hoạt (Đã chốt ở Wave 0)
 - **Bước 3.1:** Đo thời gian chạy `transform_single_movie()`, đảm bảo `< 2 giây` (cache `all-MiniLM-L6-v2` và PCA model trong RAM khi FastAPI khởi động).
@@ -96,27 +103,28 @@ Các file stub trong `src/movierating/preparation/` đã tạo sẵn. Bạn có 
 
 ---
 
-## 5. TDD Plan (Test-Driven Development)
+## 5. TDD Plan (3-Tier Pipeline Gate)
 
-Mở [tests/test_features.py](../../tests/test_features.py), gỡ `@pytest.mark.skip(...)` và chạy `uv run pytest tests/test_features.py -v`:
+Chạy đầy đủ bộ 3 tầng kiểm định của TV2 (`uv run pytest tests/unit/ tests/contracts/test_feature_table_contract.py tests/ml_invariants/ -v`):
 
-| ID | Tên Test | Đầu vào giả lập | Kết quả kỳ vọng |
-| :--- | :--- | :--- | :--- |
-| `T2.1` | `test_budget_parser` | `"$50 million"`, `"12,500,000 USD"`, `"unknown"` | Trả về `50_000_000.0`, `12_500_000.0`, `None`. |
-| `T2.2` | `test_exact_id_match_priority_over_fuzzy` | 2 phim trùng tên `"Dune"` (`1984` vs `2021`) có `tconst` | Tầng 1 join đúng 100% theo `tconst`, không ghép chéo. |
-| `T2.3` | `test_temporal_anti_leakage_invariance` | DB giả có phim Đạo diễn A năm `2020, 2022, 2025`; đổi mạnh điểm phim `2025` | Vector feature của phim `2022` **không thay đổi 100%** và không chứa cột nào trong `FORBIDDEN_LEAKAGE_COLUMNS`. |
-| `T2.4` | `test_single_movie_schema_matches_batch` | Chạy `transform_single_movie` cho 1 phim giả | Tên cột, thứ tự cột và kiểu dữ liệu khớp 100% `Feature Table Contract`. |
+| ID | File Test | Nội dung kiểm chứng |
+| :--- | :--- | :--- |
+| `T2.1` | [tests/unit/test_cleaners.py](../../tests/unit/test_cleaners.py) | `parse_budget_to_usd`, `clean_runtime`, `normalize_title`, multi-hot genres/countries. |
+| `T2.2` | [tests/unit/test_matching_logic.py](../../tests/unit/test_matching_logic.py) | Exact `tconst` ưu tiên hơn fuzzy, `match_external_source`, `reconcile_sources(require_as_of=True)`. |
+| `T2.3` | [tests/ml_invariants/test_anti_leakage.py](../../tests/ml_invariants/test_anti_leakage.py) | Đổi mạnh rating phim tương lai không làm thay đổi vector feature quá khứ; chặn `FORBIDDEN_LEAKAGE_COLUMNS`. |
+| `T2.4` | [tests/ml_invariants/test_train_serving_skew.py](../../tests/ml_invariants/test_train_serving_skew.py) & [test_determinism_idempotency.py](../../tests/ml_invariants/test_determinism_idempotency.py) | `transform_single_movie` khớp batch `< 1e-12`; `fit_transform()` single-pass encode (`call_count == 1`). |
+| `T2.5` | [tests/unit/test_imdb_akas_extension.py](../../tests/unit/test_imdb_akas_extension.py) & [test_wikidata_extended.py](../../tests/unit/test_wikidata_extended.py) | Plugin `FeatureBlock` mặc định fail-closed chống proxy leakage + batch-vs-single parity. |
 
 ---
 
 ## 6. Expected Output & Definition of Done (DoD)
 
-| Giai đoạn | Đầu ra cụ thể | Người nghiệm thu |
-| :--- | :--- | :--- |
-| **Pre-Wave-0** | `cleaners.py`, `matching.py`, `test_features.py` chạy xanh trên mock | TV1, TV3 |
-| **Wave 1** | Pipeline chạy mượt trên `sample_1000.parquet`, có báo cáo Data Funnel nháp | TV3 |
-| **Wave 2** | `data/processed/feature_table.parquet` + `FeatureTransformer` + `fuzzy_audit_sample.csv` + `test_features.py` xanh 100% | TV3, TV4, TV5 |
-| **Wave 3** | `transform_single_movie()` chạy `< 2 giây` khi gọi qua API của TV5 | TV5 |
+| Giai đoạn | Đầu ra cụ thể | Trạng thái | Người nghiệm thu |
+| :--- | :--- | :--- | :--- |
+| **Pre-Wave-0 / Wave 1** | `cleaners.py`, `matching.py`, `history_features.py`, Data Funnel nháp | **Hoàn thành** | TV1, TV3 |
+| **Wave 2** | `feature_table.parquet` (`54.456` phim: `42.654` train / `5.056` val / `4.278` test / `2.468` prospective) + `FeatureTransformer` + `data_funnel.json` + 2 `FeatureBlock` plugins sạch + báo cáo Ablation `Val 2024` | **Hoàn thành** | TV3, TV4, TV5 |
+| **Wave 2.5** | Rebuild `feature_table.parquet` (`92` cột sạch) sau khi TV1 backfill đủ 100% `54.456` phim `wikidata_extended` + `docs/FEATURE_DICTIONARY.md` | **Hoàn thành** | TV3, TV4 |
+| **Wave 3** | Pre-index RAM `PeopleHistoryIndex` (`models/people_history_index.joblib`) + fast-path `FeatureBlock`: hạ `transform_single_movie()` từ `1.187 ms` xuống `~66 ms` (`0.08 ms` lookup) | **Hoàn thành** | TV5 |
 
 ---
 

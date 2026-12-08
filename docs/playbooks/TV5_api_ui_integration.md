@@ -1,8 +1,11 @@
 # Playbook TV5 — Backend API, Web UI & System Integration
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.5 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md)
 > **Nhánh Git gợi ý:** `feat/tv5-api-ui-integration`
 > **Thư mục sở hữu:** [src/movierating/serving/](../../src/movierating/serving/), [ui/app.py](../../ui/app.py), [Dockerfile](../../Dockerfile), [docker-compose.yml](../../docker-compose.yml)
+>
+> **Cập nhật phạm vi chính thức (2026-12-08 — Kế hoạch 1-Config IMDb 33 Features):**
+> API & UI phục vụ trực tiếp pipeline 33 features IMDb sạch (`fetch_movie_ondemand()` từ DuckDB + `FeatureTransformer.transform_single_movie()` 33 cột + model Production từ MLflow của TV3/TV4). Các phiên bản kế hoạch đa nguồn cũ đã được lưu trữ tại `expired/`.
 
 ---
 
@@ -34,7 +37,7 @@ Bạn là **kiến trúc sư sản phẩm cuối (System Integrator)**. Nếu TV
 
 Vì khung Mock API + UI + Tests đã có sẵn trong repo, bạn có thể làm **4 việc này ngay hôm nay**:
 
-1. **Chạy thử `uv run pytest tests/test_api.py -v`:** Toàn bộ 4 test (`GET /health`, `POST /predict`, `422` validation, `GET /predictions/history`) phải **xanh ngay lập tức**.
+1. **Chạy thử `uv run pytest tests/contracts/test_api_contracts.py -v`:** Toàn bộ test contract (`GET /health`, `POST /predict`, `422` validation, `GET /predictions/history`) phải **xanh ngay lập tức**.
 2. **Chạy thử server local trong 2 terminal:**
    ```bash
    uv run uvicorn movierating.serving.api:app --reload --port 8000
@@ -42,7 +45,7 @@ Vì khung Mock API + UI + Tests đã có sẵn trong repo, bạn có thể làm 
    ```
    Mở `http://localhost:8501` và thử bấm nút *Predict Rating* xem kết quả Mock trả về.
 3. **Nâng cấp giao diện [ui/app.py](../../ui/app.py):** Vẽ thêm biểu đồ thanh ngang cho `top_factors` (màu xanh cho tác động `+`, màu đỏ cho tác động `-`) thay cho bảng thô hiện tại.
-4. **Viết thêm test `test_predict_handles_movie_not_found`** vào [tests/test_api.py](../../tests/test_api.py) để kiểm tra API trả HTTP `404` khi `MovieNotFoundError` xảy ra.
+4. **Viết thêm test `test_predict_handles_movie_not_found`** vào [tests/contracts/test_api_contracts.py](../../tests/contracts/test_api_contracts.py) để kiểm tra API trả HTTP `404` khi `MovieNotFoundError` xảy ra.
 
 ---
 
@@ -83,9 +86,16 @@ Vì khung Mock API + UI + Tests đã có sẵn trong repo, bạn có thể làm 
 
 ---
 
-## 5. TDD Plan (Test-Driven Development)
+> **Cập nhật bàn giao mới nhất từ TV1 & TV2 (2026-12-05 — ADR-0001):**
+> - `FeatureTransformer` đã hỗ trợ gắn plugin sạch qua `extra_blocks=[WikidataExtendedFeatureBlock.from_db(conn), ImdbAkasFeatureBlock.from_db(conn)]`, đạt độ lệch train-serving `6.94e-17` trên dữ liệu thật (*Gladiator II*).
+> - **Lưu ý hiệu năng khi tích hợp `RealPredictionService` (Wave 2/3):** `transform_single_movie()` hiện mất `~1.35s` do đọc/quét `models/people_history_latest.parquet` chưa đánh index; khi khởi động FastAPI, nên nạp trước bảng này thành dict tra cứu theo `nconst` trong RAM để hạ latency xuống `< 60ms`.
+> - CI ([.github/workflows/ci.yml](../../.github/workflows/ci.yml)) đã nâng lên **3-Tier Pipeline Gate**: `ruff check .` + `ruff format --check` -> `pytest tests/unit/ tests/contracts/` -> `pytest tests/ml_invariants/`.
 
-File [tests/test_api.py](../../tests/test_api.py) đã có sẵn 4 test chạy xanh ngay với `USE_MOCK=true`. Khi chuyển sang Wave 2 (`RealPredictionService`), hãy bổ sung thêm test mock service ném `MovieNotFoundError`:
+---
+
+## 5. TDD Plan (3-Tier Pipeline Gate)
+
+File [tests/contracts/test_api_contracts.py](../../tests/contracts/test_api_contracts.py) đã có sẵn bộ test API contract chạy xanh ngay với `USE_MOCK=true`. Khi chuyển sang Wave 2 (`RealPredictionService`), hãy bổ sung test mock service ném `MovieNotFoundError`:
 
 | ID | Tên Test | Đầu vào giả lập | Kết quả kỳ vọng |
 | :--- | :--- | :--- | :--- |
@@ -95,7 +105,7 @@ File [tests/test_api.py](../../tests/test_api.py) đã có sẵn 4 test chạy x
 | `T5.4` | `test_predictions_history_endpoint` | `GET /predictions/history` | Status `200`, trả về list các dự đoán. |
 | `T5.5` | `test_predict_handles_movie_not_found` *(TV5 bổ sung)* | Mock `_service.predict` ném `MovieNotFoundError` | Status `404` với JSON `{"detail": "..."}` rõ ràng. |
 
-Chạy kiểm tra: `uv run pytest tests/test_api.py -v`
+Chạy kiểm tra: `uv run pytest tests/contracts/test_api_contracts.py -v`
 
 ---
 

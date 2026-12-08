@@ -1,0 +1,615 @@
+{
+  "backfill_status": "full_100pct_54456",
+  "rebuilt_feature_table_n_features": 92,
+  "bronze_wikidata_extended_rows": 54456,
+  "wd_block_transform_sec_54k": 1.207,
+  "supports_as_of": true,
+  "coverage": {
+    "train_full": {
+      "n_rows": 42654,
+      "queried_rate": 1.0,
+      "found_wikidata_rate": 0.7346,
+      "has_pub_month_p577_rate": 0.6229,
+      "old_release_month_rate": 0.1129,
+      "wd_has_budget_rate": 0.0309,
+      "old_has_budget_rate": 0.0423,
+      "wd_has_franchise_rate": 0.0143,
+      "wd_has_any_lang_rate": 0.5561,
+      "wd_has_distributor_rate": 0.2315
+    },
+    "val_2024_full": {
+      "n_rows": 5056,
+      "queried_rate": 1.0,
+      "found_wikidata_rate": 0.6707,
+      "has_pub_month_p577_rate": 0.4711,
+      "old_release_month_rate": 0.0945,
+      "wd_has_budget_rate": 0.0218,
+      "old_has_budget_rate": 0.0307,
+      "wd_has_franchise_rate": 0.0101,
+      "wd_has_any_lang_rate": 0.4324,
+      "wd_has_distributor_rate": 0.1689
+    }
+  },
+  "proxy_leakage_audit_full_train": {
+    "wd_release_month": {
+      "n_valid": 26568,
+      "corr_with_target_rating": 0.059,
+      "corr_with_log_votes": 0.0735
+    },
+    "wd_is_franchise": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.0325,
+      "corr_with_log_votes": 0.2145
+    },
+    "wd_num_distributors": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.1138,
+      "corr_with_log_votes": 0.5317
+    },
+    "wd_dist_major": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.0539,
+      "corr_with_log_votes": 0.3756
+    },
+    "wd_dist_prestige": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.0513,
+      "corr_with_log_votes": 0.1934
+    },
+    "wd_dist_streaming": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.0734,
+      "corr_with_log_votes": 0.3816
+    },
+    "wd_ext_log_budget_usd": {
+      "n_valid": 1320,
+      "corr_with_target_rating": 0.0598,
+      "corr_with_log_votes": 0.7174
+    },
+    "wd_ext_has_budget": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.09,
+      "corr_with_log_votes": 0.334
+    },
+    "wd_ext_num_companies": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.099,
+      "corr_with_log_votes": 0.375
+    },
+    "wd_lang_en": {
+      "n_valid": 31333,
+      "corr_with_target_rating": -0.0419,
+      "corr_with_log_votes": 0.4045
+    },
+    "wd_lang_hi": {
+      "n_valid": 31333,
+      "corr_with_target_rating": -0.0087,
+      "corr_with_log_votes": 0.1188
+    },
+    "wd_lang_ja": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.0797,
+      "corr_with_log_votes": -0.0279
+    },
+    "wd_lang_ko": {
+      "n_valid": 31333,
+      "corr_with_target_rating": 0.0437,
+      "corr_with_log_votes": -0.0084
+    },
+    "is_wd_ext_missing": {
+      "n_valid": 42654,
+      "corr_with_target_rating": -0.1878,
+      "corr_with_log_votes": -0.3503
+    }
+  },
+  "train_serving_skew_checks": [
+    {
+      "tconst": "tt9218128",
+      "primary_title": "Gladiator II",
+      "wd_release_month": 11.0,
+      "n_features": 92,
+      "nan_mask_identical": true,
+      "max_abs_diff": 6.938893903907228e-17,
+      "pass_lt_1e12": true
+    },
+    {
+      "tconst": "tt0327785",
+      "primary_title": "The Killer's Game",
+      "wd_release_month": 9.0,
+      "n_features": 92,
+      "nan_mask_identical": true,
+      "max_abs_diff": 4.626150552911046e-08,
+      "pass_lt_1e12": false
+    }
+  ],
+  "full_train_100pct_ablation_val2024": {
+    "baseline_val_mae": 0.792542,
+    "summary": {
+      "plus_wd_clean_no_missing_18": {
+        "val_mae": 0.787201,
+        "delta_mae": -0.005341,
+        "improvement_pct": 0.674,
+        "votes_gte_1000_improvement_pct": 1.189,
+        "has_old_budget_improvement_pct": 1.283
+      },
+      "plus_wd_clean_19": {
+        "val_mae": 0.787201,
+        "delta_mae": -0.005341,
+        "improvement_pct": 0.674,
+        "votes_gte_1000_improvement_pct": 1.189,
+        "has_old_budget_improvement_pct": 1.283
+      },
+      "plus_wd_all_23_with_p750": {
+        "val_mae": 0.786716,
+        "delta_mae": -0.005826,
+        "improvement_pct": 0.735,
+        "votes_gte_1000_improvement_pct": 0.872,
+        "has_old_budget_improvement_pct": 1.606
+      },
+      "plus_wd_clean_19_and_akas_clean_7_rebuilt_92": {
+        "val_mae": 0.78187,
+        "delta_mae": -0.010672,
+        "improvement_pct": 1.347,
+        "votes_gte_1000_improvement_pct": 2.026,
+        "has_old_budget_improvement_pct": 2.392
+      }
+    },
+    "variants": {
+      "baseline": {
+        "variant": "full_baseline_66",
+        "n_train": 42654,
+        "n_val": 5056,
+        "n_features": 66,
+        "train_sec": 2.37,
+        "val_mae": 0.792542,
+        "val_rmse": 1.061988,
+        "val_r2": 0.433457,
+        "within_0_5_pct": 42.781,
+        "within_1_0_pct": 71.875,
+        "slices": {
+          "has_old_budget_mae": 0.66003,
+          "missing_old_budget_mae": 0.79673,
+          "has_wd_ext_mae": 0.69661,
+          "missing_wd_ext_mae": 0.98792,
+          "votes_100_999_mae": 0.81011,
+          "votes_gte_1000_mae": 0.75532,
+          "debut_director_mae": 0.90496,
+          "veteran_director_mae": 0.69523
+        },
+        "conformal_80": {
+          "target_coverage": 0.8,
+          "empirical_coverage": 0.8066,
+          "q_hat": 1.2454,
+          "mean_ci_width": 2.4907
+        },
+        "shap_max_additivity_err": 1.687538997430238e-14,
+        "top_15_shap": [
+          {
+            "feature": "cast_top3_prev_avg_rating",
+            "mean_abs_shap": 0.25989
+          },
+          {
+            "feature": "genre_Documentary",
+            "mean_abs_shap": 0.19299
+          },
+          {
+            "feature": "runtime_minutes",
+            "mean_abs_shap": 0.18837
+          },
+          {
+            "feature": "genre_Horror",
+            "mean_abs_shap": 0.16121
+          },
+          {
+            "feature": "director_prev_avg_rating",
+            "mean_abs_shap": 0.15553
+          },
+          {
+            "feature": "plot_emb_1",
+            "mean_abs_shap": 0.13142
+          },
+          {
+            "feature": "genre_Drama",
+            "mean_abs_shap": 0.10062
+          },
+          {
+            "feature": "release_month",
+            "mean_abs_shap": 0.06631
+          },
+          {
+            "feature": "genre_Action",
+            "mean_abs_shap": 0.05788
+          },
+          {
+            "feature": "plot_emb_2",
+            "mean_abs_shap": 0.04004
+          },
+          {
+            "feature": "cast_top3_prev_movies_sum",
+            "mean_abs_shap": 0.0375
+          },
+          {
+            "feature": "plot_emb_0",
+            "mean_abs_shap": 0.03139
+          },
+          {
+            "feature": "genre_Animation",
+            "mean_abs_shap": 0.02835
+          },
+          {
+            "feature": "genre_Comedy",
+            "mean_abs_shap": 0.02566
+          },
+          {
+            "feature": "plot_emb_14",
+            "mean_abs_shap": 0.02553
+          }
+        ]
+      },
+      "plus_wd_clean_no_missing_18": {
+        "variant": "full_plus_wd_clean_no_missing_18",
+        "n_train": 42654,
+        "n_val": 5056,
+        "n_features": 84,
+        "train_sec": 2.86,
+        "val_mae": 0.787201,
+        "val_rmse": 1.057613,
+        "val_r2": 0.438115,
+        "within_0_5_pct": 43.018,
+        "within_1_0_pct": 72.251,
+        "slices": {
+          "has_old_budget_mae": 0.65156,
+          "missing_old_budget_mae": 0.79149,
+          "has_wd_ext_mae": 0.68864,
+          "missing_wd_ext_mae": 0.98794,
+          "votes_100_999_mae": 0.80648,
+          "votes_gte_1000_mae": 0.74634,
+          "debut_director_mae": 0.89704,
+          "veteran_director_mae": 0.69212
+        },
+        "conformal_80": {
+          "target_coverage": 0.8,
+          "empirical_coverage": 0.8089,
+          "q_hat": 1.2458,
+          "mean_ci_width": 2.4916
+        },
+        "shap_max_additivity_err": 1.9539925233402755e-14,
+        "top_15_shap": [
+          {
+            "feature": "cast_top3_prev_avg_rating",
+            "mean_abs_shap": 0.24059
+          },
+          {
+            "feature": "genre_Documentary",
+            "mean_abs_shap": 0.19373
+          },
+          {
+            "feature": "runtime_minutes",
+            "mean_abs_shap": 0.18526
+          },
+          {
+            "feature": "genre_Horror",
+            "mean_abs_shap": 0.16125
+          },
+          {
+            "feature": "director_prev_avg_rating",
+            "mean_abs_shap": 0.14894
+          },
+          {
+            "feature": "plot_emb_1",
+            "mean_abs_shap": 0.13003
+          },
+          {
+            "feature": "genre_Drama",
+            "mean_abs_shap": 0.1008
+          },
+          {
+            "feature": "release_month",
+            "mean_abs_shap": 0.06794
+          },
+          {
+            "feature": "genre_Action",
+            "mean_abs_shap": 0.05781
+          },
+          {
+            "feature": "cast_top3_prev_movies_sum",
+            "mean_abs_shap": 0.04084
+          },
+          {
+            "feature": "plot_emb_2",
+            "mean_abs_shap": 0.03933
+          },
+          {
+            "feature": "wd_lang_en",
+            "mean_abs_shap": 0.03037
+          },
+          {
+            "feature": "wd_release_month",
+            "mean_abs_shap": 0.03027
+          },
+          {
+            "feature": "wd_lang_other",
+            "mean_abs_shap": 0.02742
+          },
+          {
+            "feature": "plot_emb_0",
+            "mean_abs_shap": 0.02702
+          }
+        ]
+      },
+      "plus_wd_clean_19": {
+        "variant": "full_plus_wd_clean_19",
+        "n_train": 42654,
+        "n_val": 5056,
+        "n_features": 85,
+        "train_sec": 2.98,
+        "val_mae": 0.787201,
+        "val_rmse": 1.057613,
+        "val_r2": 0.438115,
+        "within_0_5_pct": 43.018,
+        "within_1_0_pct": 72.251,
+        "slices": {
+          "has_old_budget_mae": 0.65156,
+          "missing_old_budget_mae": 0.79149,
+          "has_wd_ext_mae": 0.68864,
+          "missing_wd_ext_mae": 0.98794,
+          "votes_100_999_mae": 0.80648,
+          "votes_gte_1000_mae": 0.74634,
+          "debut_director_mae": 0.89704,
+          "veteran_director_mae": 0.69212
+        },
+        "conformal_80": {
+          "target_coverage": 0.8,
+          "empirical_coverage": 0.8089,
+          "q_hat": 1.2458,
+          "mean_ci_width": 2.4916
+        },
+        "shap_max_additivity_err": 1.9539925233402755e-14,
+        "top_15_shap": [
+          {
+            "feature": "cast_top3_prev_avg_rating",
+            "mean_abs_shap": 0.24059
+          },
+          {
+            "feature": "genre_Documentary",
+            "mean_abs_shap": 0.19373
+          },
+          {
+            "feature": "runtime_minutes",
+            "mean_abs_shap": 0.18526
+          },
+          {
+            "feature": "genre_Horror",
+            "mean_abs_shap": 0.16125
+          },
+          {
+            "feature": "director_prev_avg_rating",
+            "mean_abs_shap": 0.14894
+          },
+          {
+            "feature": "plot_emb_1",
+            "mean_abs_shap": 0.13003
+          },
+          {
+            "feature": "genre_Drama",
+            "mean_abs_shap": 0.1008
+          },
+          {
+            "feature": "release_month",
+            "mean_abs_shap": 0.06794
+          },
+          {
+            "feature": "genre_Action",
+            "mean_abs_shap": 0.05781
+          },
+          {
+            "feature": "cast_top3_prev_movies_sum",
+            "mean_abs_shap": 0.04084
+          },
+          {
+            "feature": "plot_emb_2",
+            "mean_abs_shap": 0.03933
+          },
+          {
+            "feature": "wd_lang_en",
+            "mean_abs_shap": 0.03037
+          },
+          {
+            "feature": "wd_release_month",
+            "mean_abs_shap": 0.03027
+          },
+          {
+            "feature": "wd_lang_other",
+            "mean_abs_shap": 0.02742
+          },
+          {
+            "feature": "plot_emb_0",
+            "mean_abs_shap": 0.02702
+          }
+        ]
+      },
+      "plus_wd_all_23_with_p750": {
+        "variant": "full_plus_wd_all_23_with_p750",
+        "n_train": 42654,
+        "n_val": 5056,
+        "n_features": 89,
+        "train_sec": 2.95,
+        "val_mae": 0.786716,
+        "val_rmse": 1.056286,
+        "val_r2": 0.439525,
+        "within_0_5_pct": 43.038,
+        "within_1_0_pct": 72.231,
+        "slices": {
+          "has_old_budget_mae": 0.64943,
+          "missing_old_budget_mae": 0.79106,
+          "has_wd_ext_mae": 0.69092,
+          "missing_wd_ext_mae": 0.98181,
+          "votes_100_999_mae": 0.80464,
+          "votes_gte_1000_mae": 0.74873,
+          "debut_director_mae": 0.89742,
+          "veteran_director_mae": 0.69088
+        },
+        "conformal_80": {
+          "target_coverage": 0.8,
+          "empirical_coverage": 0.8137,
+          "q_hat": 1.2531,
+          "mean_ci_width": 2.5062
+        },
+        "shap_max_additivity_err": 1.4210854715202004e-14,
+        "top_15_shap": [
+          {
+            "feature": "cast_top3_prev_avg_rating",
+            "mean_abs_shap": 0.23941
+          },
+          {
+            "feature": "genre_Documentary",
+            "mean_abs_shap": 0.19214
+          },
+          {
+            "feature": "runtime_minutes",
+            "mean_abs_shap": 0.18227
+          },
+          {
+            "feature": "genre_Horror",
+            "mean_abs_shap": 0.16437
+          },
+          {
+            "feature": "director_prev_avg_rating",
+            "mean_abs_shap": 0.1505
+          },
+          {
+            "feature": "plot_emb_1",
+            "mean_abs_shap": 0.12994
+          },
+          {
+            "feature": "genre_Drama",
+            "mean_abs_shap": 0.09935
+          },
+          {
+            "feature": "release_month",
+            "mean_abs_shap": 0.0644
+          },
+          {
+            "feature": "genre_Action",
+            "mean_abs_shap": 0.05843
+          },
+          {
+            "feature": "cast_top3_prev_movies_sum",
+            "mean_abs_shap": 0.03951
+          },
+          {
+            "feature": "plot_emb_2",
+            "mean_abs_shap": 0.03795
+          },
+          {
+            "feature": "wd_release_month",
+            "mean_abs_shap": 0.03418
+          },
+          {
+            "feature": "wd_lang_en",
+            "mean_abs_shap": 0.03103
+          },
+          {
+            "feature": "wd_lang_other",
+            "mean_abs_shap": 0.02816
+          },
+          {
+            "feature": "plot_emb_14",
+            "mean_abs_shap": 0.02503
+          }
+        ]
+      },
+      "plus_wd_clean_19_and_akas_clean_7_rebuilt_92": {
+        "variant": "full_rebuilt_92_wd_clean_19_akas_clean_7",
+        "n_train": 42654,
+        "n_val": 5056,
+        "n_features": 92,
+        "train_sec": 3.29,
+        "val_mae": 0.78187,
+        "val_rmse": 1.052106,
+        "val_r2": 0.443952,
+        "within_0_5_pct": 43.038,
+        "within_1_0_pct": 72.191,
+        "slices": {
+          "has_old_budget_mae": 0.64424,
+          "missing_old_budget_mae": 0.78622,
+          "has_wd_ext_mae": 0.68479,
+          "missing_wd_ext_mae": 0.97958,
+          "votes_100_999_mae": 0.80162,
+          "votes_gte_1000_mae": 0.74002,
+          "debut_director_mae": 0.89342,
+          "veteran_director_mae": 0.68531
+        },
+        "conformal_80": {
+          "target_coverage": 0.8,
+          "empirical_coverage": 0.8054,
+          "q_hat": 1.2346,
+          "mean_ci_width": 2.4692
+        },
+        "shap_max_additivity_err": 2.3092638912203256e-14,
+        "top_15_shap": [
+          {
+            "feature": "cast_top3_prev_avg_rating",
+            "mean_abs_shap": 0.23354
+          },
+          {
+            "feature": "genre_Documentary",
+            "mean_abs_shap": 0.194
+          },
+          {
+            "feature": "runtime_minutes",
+            "mean_abs_shap": 0.18389
+          },
+          {
+            "feature": "genre_Horror",
+            "mean_abs_shap": 0.16114
+          },
+          {
+            "feature": "director_prev_avg_rating",
+            "mean_abs_shap": 0.14585
+          },
+          {
+            "feature": "plot_emb_1",
+            "mean_abs_shap": 0.13122
+          },
+          {
+            "feature": "genre_Drama",
+            "mean_abs_shap": 0.09148
+          },
+          {
+            "feature": "release_month",
+            "mean_abs_shap": 0.06047
+          },
+          {
+            "feature": "genre_Action",
+            "mean_abs_shap": 0.05784
+          },
+          {
+            "feature": "cast_top3_prev_movies_sum",
+            "mean_abs_shap": 0.04293
+          },
+          {
+            "feature": "plot_emb_2",
+            "mean_abs_shap": 0.03729
+          },
+          {
+            "feature": "akas_has_festival",
+            "mean_abs_shap": 0.03223
+          },
+          {
+            "feature": "wd_release_month",
+            "mean_abs_shap": 0.03028
+          },
+          {
+            "feature": "plot_emb_0",
+            "mean_abs_shap": 0.03
+          },
+          {
+            "feature": "wd_lang_en",
+            "mean_abs_shap": 0.02854
+          }
+        ]
+      }
+    }
+  }
+}

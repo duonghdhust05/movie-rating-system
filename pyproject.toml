@@ -52,10 +52,19 @@ packages = ["src/movierating"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["expired"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W"]
+select = ["E", "F", "I", "W", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "unit: Tier 1 fast pure-logic unit tests",
+    "contract: Tier 2 data, schema, DB, and API contract tests",
+    "ml_invariant: Tier 3 anti-leakage, skew, resilience, and determinism tests",
+    "smoke: Tier 3 downstream tiny-batch overfit and behavioral eval smoke checks",
+    "tv3: Upcoming TV3 modeling tests (xfail strict until implemented)",
+    "tv4: Upcoming TV4 evaluation/XAI tests (xfail strict until implemented)",
+]

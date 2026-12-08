@@ -1,0 +1,13 @@
+{
+  "movies_raw_total": 236029,
+  "movies_with_rating": 126036,
+  "min_num_votes": 100,
+  "cohort_after_filter": 54456,
+  "n_features": 33,
+  "splits": {
+    "train": 42654,
+    "val": 5056,
+    "test": 4278,
+    "prospective": 2468
+  }
+}

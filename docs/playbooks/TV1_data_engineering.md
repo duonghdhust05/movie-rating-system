@@ -1,8 +1,11 @@
 # Playbook TV1 — Data Engineering (Acquisition & Storage)
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.1 & §5](../SRS.md)
 > **Nhánh Git gợi ý:** `feat/tv1-data-engineering`
 > **Thư mục sở hữu:** [src/movierating/storage/](../../src/movierating/storage/) & [src/movierating/ingestion/](../../src/movierating/ingestion/)
+>
+> **Cập nhật phạm vi chính thức (2026-12-08 — Kế hoạch 1-Config IMDb):**
+> TV1 tập trung hoàn toàn vào pipeline IMDb chính chủ (`imdb_tsv.py`, `snapshot_job.py`, `ondemand.py` tra cứu DuckDB) cung cấp đúng 16 trường chuẩn trong `data/sample/TV1_TV2_IMDB_FIELDS.md` (`movies_raw`, `people_raw`, `credits_raw`, `rating_snapshots`). Các connector đa nguồn cũ (`wikidata*`, `wikipedia`, `tmdb`, `imdb_akas`, `batch_runner`, `pipeline`) đã được lưu trữ tại `expired/src/movierating/ingestion/`.
 
 ---
 
@@ -38,11 +41,11 @@ Bạn là **người mở khóa đầu tiên của toàn dự án**. Nếu TV1 t
 
 Khung `config.py`, `schemas.py` và `storage/db.py` đã tạo sẵn trong repo. Bạn có thể làm **5 việc này ngay hôm nay** mà không cần chờ họp chốt Wave 0:
 
-1. **Kiểm tra `src/movierating/config.py` và `src/movierating/schemas.py`:** Chạy `uv run pytest tests/test_contracts.py -v` để hiểu cấu trúc `Settings` và `WikiMovieRecord`.
+1. **Kiểm tra `src/movierating/config.py` và `src/movierating/schemas.py`:** Chạy `uv run pytest tests/contracts/test_config_and_schemas.py -v` để hiểu cấu trúc `Settings`, `WikiMovieRecord` và `SourceEnrichmentRecord`.
 2. **Hoàn thiện `init_db()` và `get_connection()` trong [src/movierating/storage/db.py](../../src/movierating/storage/db.py):** Dùng `duckdb.connect(...)` thực thi `SCHEMA_SQL_STATEMENTS` đã viết sẵn.
 3. **Viết script tải thử 4 file IMDb TSV** (`title.basics.tsv.gz`, `title.ratings.tsv.gz`, `title.principals.tsv.gz`, `name.basics.tsv.gz`) trong `imdb_tsv.py`, lọc `titleType == 'movie'` và `startYear >= 2015`, xuất sẵn `data/sample/sample_1000.parquet` cho TV2 & TV3.
 4. **Chạy thử câu query SPARQL trên trình duyệt** tại `https://query.wikidata.org` với 2 mã phim `tt0499549` (Avatar) và `tt15398776` (Oppenheimer) để thấy cấu trúc JSON trả về.
-5. **Mở [tests/test_ingestion.py](../../tests/test_ingestion.py)**, gỡ decorator `@pytest.mark.skip(...)` và chạy `uv run pytest tests/test_ingestion.py -v` theo đúng chu trình TDD.
+5. **Mở [tests/unit/test_ingestion_connectors.py](../../tests/unit/test_ingestion_connectors.py)** và chạy `uv run pytest tests/unit/test_ingestion_connectors.py tests/contracts/test_db_contract.py -v` theo chuẩn 3-Tier Pipeline Gate.
 
 ---
 
@@ -91,6 +94,12 @@ Khung `config.py`, `schemas.py` và `storage/db.py` đã tạo sẵn trong repo.
     3. Gọi `fetch_wikidata_batch([imdb_id])` + `fetch_wiki_revision_asof(...)` với `timeout=8s`.
     4. Lưu vào DB và trả về dict chuẩn **Raw Data Contract** cho TV2/TV5.
 
+- **Bước 2.4: Mở rộng kiến trúc đa nguồn Bronze theo [ADR-0001](../adr/0001-multi-source-ingestion-and-resolution.md) *(Đã hoàn thành Wave 2)***
+  - **Storage 7 bảng ([storage/db.py](../../src/movierating/storage/db.py)):** Bổ sung bảng Bronze **`source_enrichment_raw`** (`PK (source_name, source_record_id, as_of_date)`, cột `supports_as_of`, `payload_json`) + cột `field_provenance` trên `wiki_revisions` + checkpoint/resume riêng theo `source_name` (`list_pending_movies(source_name=...)`).
+  - **SOLID Orchestration ([ingestion/pipeline.py](../../src/movierating/ingestion/pipeline.py)):** `SourceRegistry` + cách ly lỗi HTTP từng nguồn (*fault isolation*) để một nguồn timeout không làm gãy nguồn khác.
+  - **Nguồn #4 — IMDb `title.akas.tsv.gz` ([ingestion/imdb_akas.py](../../src/movierating/ingestion/imdb_akas.py)):** Nạp Bronze với `supports_as_of = FALSE` (`235.958` dòng), dùng để trích tín hiệu khu vực/liên hoan phim sạch qua plugin TV2.
+  - **Nguồn #5 — Wikidata Extended `as-of t₀` ([ingestion/wikidata_extended.py](../../src/movierating/ingestion/wikidata_extended.py)):** Truy vấn SPARQL gộp `GROUP BY ?imdb_id` lấy `MIN(?pubDate)` (`P577` sửa lỗi `release_month=12`), `P179` (franchise), `P364` (ngôn ngữ gốc), `P750` (nhà phát hành), `P2130/P495/P272` (`supports_as_of = TRUE`). Hỗ trợ lọc `--years`, `--max-year`, `--order {votes,random}` + `--seed`, và tự chia đôi batch khi timeout. Hiện đã crawl **`12.523` phim** (100% `Val 2024` + `7.431` Train, `http_errors = 0`); còn `41.933` phim backfill resumable (~1.6h).
+
 ### Wave 3 — Lập lịch tự động, Giám sát & Mở rộng linh hoạt (Đã chốt ở Wave 0)
 - **Bước 3.1: Job cập nhật `rating_snapshots` ([src/movierating/ingestion/snapshot_job.py](../../src/movierating/ingestion/snapshot_job.py))**
   - Hoàn thiện `run_rating_snapshot_job(db_conn)` chạy định kỳ tải lại `title.ratings.tsv.gz` và nối thêm dòng mới vào `rating_snapshots` cho các phim có trong `predictions` (để TV4 đối chiếu điểm dự đoán với điểm thật).
@@ -104,27 +113,27 @@ Khung `config.py`, `schemas.py` và `storage/db.py` đã tạo sẵn trong repo.
 
 ---
 
-## 5. TDD Plan (Test-Driven Development)
+## 5. TDD Plan (3-Tier Pipeline Gate)
 
-Mở [tests/test_ingestion.py](../../tests/test_ingestion.py), **gỡ dòng `@pytest.mark.skip(...)`** và viết code cho đến khi các test sau chạy xanh (`uv run pytest tests/test_ingestion.py -v`):
+Chạy kiểm tra toàn bộ tầng Unit & Contract của TV1 (`uv run pytest tests/unit/test_ingestion_connectors.py tests/unit/test_imdb_akas_extension.py tests/unit/test_wikidata_extended.py tests/contracts/test_db_contract.py -v`):
 
-| ID | Tên Test | Đầu vào giả lập | Kết quả kỳ vọng |
-| :--- | :--- | :--- | :--- |
-| `T1.1` | `test_pydantic_rejects_invalid_tconst_and_negative_budget` | `tconst="bad_id"`, `budget_amount=-100` | Ném `ValidationError` (đã chạy xanh sẵn từ Day 0). |
-| `T1.2` | `test_wikidata_retries_on_429_and_sends_user_agent` | Mock server trả `429` 2 lần đầu, lần 3 trả `200` | Tự retry thành công, header có `User-Agent` đúng chuẩn, trả về `WikiMovieRecord`. |
-| `T1.3` | `test_wiki_revision_respects_asof_date` | Mock MediaWiki API với `date(2023, 7, 21)` | Params gửi đi có `rvdir=older` và `rvstart=2023-07-21T23:59:59Z`. |
-| `T1.4` | `test_resume_skips_existing_tconst` | DB đã có `tt0499549`, batch gồm `["tt0499549", "tt15398776"]` | Crawler chỉ query `"tt15398776"`, bỏ qua `"tt0499549"`. |
+| ID | File Test | Nội dung kiểm chứng |
+| :--- | :--- | :--- |
+| `T1.1` | [tests/contracts/test_config_and_schemas.py](../../tests/contracts/test_config_and_schemas.py) | `WikiMovieRecord` / `SourceEnrichmentRecord` chặn `tconst` sai, `budget < 0`, validate `supports_as_of`. |
+| `T1.2` | [tests/unit/test_ingestion_connectors.py](../../tests/unit/test_ingestion_connectors.py) | Retry `429` + header `User-Agent`, MediaWiki `rvdir=older`/`rvstart`, resume skips, HTTP fault isolation. |
+| `T1.3` | [tests/contracts/test_db_contract.py](../../tests/contracts/test_db_contract.py) | Schema 7 bảng (gồm Bronze `source_enrichment_raw`), per-source checkpoint & `field_provenance`. |
+| `T1.4` | [tests/unit/test_imdb_akas_extension.py](../../tests/unit/test_imdb_akas_extension.py) & [test_wikidata_extended.py](../../tests/unit/test_wikidata_extended.py) | Bronze `imdb_akas` (`supports_as_of=False`), `wikidata_extended` (`MIN(P577)`, `--years`, `--order random`, resume idempotency). |
 
 ---
 
 ## 6. Expected Output & Definition of Done (DoD)
 
-| Giai đoạn | Đầu ra cụ thể (Artifact / Bảng DB / Chỉ số) | Người nghiệm thu |
-| :--- | :--- | :--- |
-| **Pre-Wave-0** | `storage/db.py` chạy được + `data/sample/sample_1000.parquet` | TV2, TV3 |
-| **Wave 1** | DB có 6 bảng chuẩn contract; >200k phim IMDb TSV đã nạp; prototype Wikidata chạy xong 1,000 mẫu + `test_ingestion.py` xanh 100% | TV2 |
-| **Wave 2** | Full batch `wiki_revisions` (lấy `as-of t₀`); `fetch_movie_ondemand()` chạy `< 15s`; báo cáo `acquisition_stats.json` | TV2, TV5 |
-| **Wave 3** | `snapshot_job.py` chạy định kỳ cập nhật `rating_snapshots` cho phim mới 2026 | TV4 |
+| Giai đoạn | Đầu ra cụ thể (Artifact / Bảng DB / Chỉ số) | Trạng thái | Người nghiệm thu |
+| :--- | :--- | :--- | :--- |
+| **Pre-Wave-0 / Wave 1** | DB 7 bảng chuẩn contract; >200k phim IMDb TSV (`54.456` cohort hợp lệ); `sample_1000.parquet` | **Hoàn thành** | TV2, TV3 |
+| **Wave 2** | `wiki_revisions` (`6.007` phim `as-of t₀`), `fetch_movie_ondemand()`, SOLID `pipeline.py`, **ADR-0001 Bronze** (`imdb_akas` 235k + `wikidata_extended` 12.5k gồm 100% `Val 2024`) | **Hoàn thành** | TV2, TV5 |
+| **Wave 2.5 (Next)** | Backfill nốt `41.933` phim `wikidata_extended` (`stored_total >= 54.456`, `http_errors = 0`) | **Kế hoạch ngày kế tiếp** | TV2, TV3 |
+| **Wave 3** | `snapshot_job.py` chạy định kỳ cập nhật `rating_snapshots` cho phim mới 2026 | **Chưa bắt đầu** | TV4 |
 
 ---
 
