@@ -33,6 +33,7 @@ expired/models/*
 !data/processed/.gitkeep
 !models/.gitkeep
 !docs/reports/.gitkeep
+docs/reports/_dev/
 
 # OS & Editors
 .DS_Store
