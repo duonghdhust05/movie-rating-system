@@ -1,4 +1,4 @@
-"""Tier 3 ML Invariants: Dirty & Edge Data Resilience across the 33-feature IMDb pipeline."""
+"""Tier 3 ML Invariants: Dirty & Edge Data Resilience across the 38-tab + 2-text IMDb pipeline."""
 
 from pathlib import Path
 
@@ -37,13 +37,29 @@ def test_resilience_all_null_optional_metadata_preserves_nan_no_zero_fill(tmp_pa
         feature_x = extract_feature_matrix(feature_table)
 
         assert len(feature_x) == 6
-        assert len(feature_x.columns) == 33
+        assert len(feature_x.columns) == 38
         assert not np.isinf(feature_x.to_numpy(dtype=np.float64)).any()
         assert feature_x["runtime_minutes"].isna().all()
         assert feature_x["director_prev_avg_rating"].isna().all()
         assert (feature_x["is_debut_director"] == 1).all()
         assert feature_x["cast_top3_prev_avg_rating"].isna().all()
         assert (feature_x["is_debut_cast"] == 1).all()
+        for age_col in (
+            "director_age",
+            "writer_age",
+            "cast_top3_avg_age",
+            "cast_top3_min_age",
+            "cast_top3_max_age",
+        ):
+            assert feature_x[age_col].isna().all()
+        assert (
+            feature_table["movie_text"]
+            .str.endswith(
+                "| Original title: Unknown | Genres: Unknown "
+                "| Director: Unknown | Writer: Unknown | Cast: Unknown"
+            )
+            .all()
+        )
     finally:
         conn.close()
 
@@ -108,13 +124,22 @@ def test_resilience_unseen_categories_and_debut_cast_at_inference(tmp_path: Path
         row = row_df.iloc[0]
 
         assert len(row_df) == 1
-        assert len(row_df.columns) == 33
-        assert not np.isinf(row_df.to_numpy(dtype=np.float64)).any()
+        assert len(row_df.columns) == 40
+        numeric_row = extract_feature_matrix(row_df)
+        assert not np.isinf(numeric_row.to_numpy(dtype=np.float64)).any()
         assert pd.isna(row["runtime_minutes"])
         assert row["is_debut_director"] == 1
         assert pd.isna(row["director_prev_avg_rating"])
         assert row["is_debut_cast"] == 1
         assert pd.isna(row["cast_top3_prev_avg_rating"])
+        assert pd.isna(row["director_age"])
+        assert pd.isna(row["writer_age"])
+        assert pd.isna(row["cast_top3_avg_age"])
+        assert row["movie_text"] == (
+            "Title: Brand New Festival Film 2026 | Original title: Unknown "
+            "| Genres: Cyberpunk,Neo-Experimental | Director: Unknown "
+            "| Writer: Unknown | Cast: Unknown; Unknown"
+        )
     finally:
         conn.close()
 

@@ -24,9 +24,13 @@ CAST_OUTPUT_COLUMNS: tuple[str, ...] = (
     "is_debut_cast",
 )
 _TIME_COLUMNS: tuple[str, ...] = ("as_of_date", "release_date", "start_year")
-_DEFAULT_ORDERING = 999_999
+_DEFAULT_ORDERING = 2_147_483_647
 _MIN_VALID_YEAR = 1800
 _MAX_VALID_YEAR = 2100
+_MIN_VALID_RATING = 1.0
+_MAX_VALID_RATING = 10.0
+
+PersonMeta = tuple[str | None, int | None, str | None]
 
 
 def _resolve_min_num_votes(min_num_votes: int | None) -> int:
@@ -202,7 +206,9 @@ def _prepare_deduped_credits_frame(
 
     if "average_rating" in sub.columns:
         ratings = _to_finite_float_array(sub["average_rating"])
-        qual_mask = np.isfinite(ratings) & (ratings > 0.0)
+        qual_mask = (
+            np.isfinite(ratings) & (ratings >= _MIN_VALID_RATING) & (ratings <= _MAX_VALID_RATING)
+        )
         if "num_votes" in sub.columns:
             votes = _to_finite_float_array(sub["num_votes"])
             qual_mask &= np.isfinite(votes) & (votes >= float(min_votes))
@@ -238,6 +244,7 @@ def _attach_strictly_prior_person_stats(deduped: pd.DataFrame) -> pd.DataFrame:
     if deduped.empty:
         return deduped.assign(
             prev_count=pd.Series(dtype="int64"),
+            prev_sum=pd.Series(dtype="float64"),
             prev_avg=pd.Series(dtype="float64"),
         )
 
@@ -245,6 +252,7 @@ def _attach_strictly_prior_person_stats(deduped: pd.DataFrame) -> pd.DataFrame:
     has_time = out["time_key"].notna()
     if not has_time.any():
         out["prev_count"] = np.int64(0)
+        out["prev_sum"] = 0.0
         out["prev_avg"] = np.nan
         return out
 
@@ -258,9 +266,9 @@ def _attach_strictly_prior_person_stats(deduped: pd.DataFrame) -> pd.DataFrame:
     )
     grouped_person = buckets.groupby("nconst", sort=False)
     buckets["prev_count"] = grouped_person["b_cnt"].cumsum() - buckets["b_cnt"]
-    prev_sum = grouped_person["b_sum"].cumsum() - buckets["b_sum"]
+    buckets["prev_sum"] = grouped_person["b_sum"].cumsum() - buckets["b_sum"]
     prev_cnt_arr = buckets["prev_count"].to_numpy(dtype=np.float64)
-    prev_sum_arr = prev_sum.to_numpy(dtype=np.float64)
+    prev_sum_arr = buckets["prev_sum"].to_numpy(dtype=np.float64)
     buckets["prev_avg"] = np.where(
         prev_cnt_arr > 0.0,
         np.divide(
@@ -273,11 +281,12 @@ def _attach_strictly_prior_person_stats(deduped: pd.DataFrame) -> pd.DataFrame:
     )
 
     merged = out.merge(
-        buckets[["nconst", "time_key", "prev_count", "prev_avg"]],
+        buckets[["nconst", "time_key", "prev_count", "prev_sum", "prev_avg"]],
         on=["nconst", "time_key"],
         how="left",
     )
     merged["prev_count"] = merged["prev_count"].fillna(0).astype("int64")
+    merged["prev_sum"] = merged["prev_sum"].fillna(0.0).astype("float64")
     merged["prev_avg"] = merged["prev_avg"].astype("float64")
     return merged
 
@@ -289,17 +298,24 @@ def _aggregate_movie_role_frame(
     avg_col: str,
     debut_col: str,
 ) -> pd.DataFrame:
+    """Tong hop lich su theo phim bang trung binh co trong so sum(prev_sum)/sum(prev_n)."""
     if frame.empty:
         return pd.DataFrame(columns=list(columns))
 
     agg = frame.groupby("tconst", sort=True, as_index=False).agg(
         **{
             count_col: ("prev_count", "sum"),
-            avg_col: ("prev_avg", "mean"),
+            "_prev_sum": ("prev_sum", "sum"),
         }
     )
     agg[count_col] = agg[count_col].astype("int64")
-    agg[avg_col] = pd.to_numeric(agg[avg_col], errors="coerce").astype("float64")
+    cnt_arr = agg[count_col].to_numpy(dtype=np.float64)
+    sum_arr = agg["_prev_sum"].to_numpy(dtype=np.float64)
+    agg[avg_col] = np.where(
+        cnt_arr > 0.0,
+        np.divide(sum_arr, cnt_arr, out=np.full_like(sum_arr, np.nan), where=cnt_arr > 0.0),
+        np.nan,
+    ).astype("float64")
     agg[debut_col] = (agg[count_col] == 0).astype("int64")
     return agg[list(columns)]
 
@@ -307,13 +323,15 @@ def _aggregate_movie_role_frame(
 def compute_director_history_asof(
     df: pd.DataFrame,
     min_num_votes: int | None = None,
+    top_k: int = 1,
 ) -> pd.DataFrame:
-    """Tinh director_prev_movies_count va director_prev_avg_rating chi tu phim truoc t0.
+    """Tinh lich su dao dien (rank-1 theo ordering, nconst) chi tu phim truoc t0.
 
     Khi co cot num_votes, chi tinh lich su tu cac phim dat >= min_num_votes
-    (mac dinh settings.MIN_NUM_VOTES = 100).
+    (mac dinh settings.MIN_NUM_VOTES = 100) va average_rating trong [1, 10].
     """
     _validate_history_df(df)
+    valid_top_k = _validate_top_k(top_k)
     min_votes = _resolve_min_num_votes(min_num_votes)
     filtered = _filter_by_category(df, DIRECTOR_CATEGORIES)
     if filtered.empty:
@@ -325,9 +343,18 @@ def compute_director_history_asof(
         use_date_mode=use_date_mode,
         min_votes=min_votes,
     )
+    # Compute full career stats BEFORE slicing credit_rank <= top_k (matches TV3 notebook Cell 6).
     with_stats = _attach_strictly_prior_person_stats(deduped)
+    if with_stats.empty:
+        return pd.DataFrame(columns=list(DIRECTOR_OUTPUT_COLUMNS))
+
+    top_directors = (
+        with_stats.sort_values(["tconst", "ordering", "nconst"], kind="mergesort")
+        .groupby("tconst", sort=False)
+        .head(valid_top_k)
+    )
     return _aggregate_movie_role_frame(
-        with_stats,
+        top_directors,
         DIRECTOR_OUTPUT_COLUMNS,
         "director_prev_movies_count",
         "director_prev_avg_rating",
@@ -427,9 +454,9 @@ def _lookup_role_stats(
     if prior.empty:
         return 0, None, 1
 
-    per_person = prior.groupby("nconst", sort=False)["qual_rating"].agg(["count", "mean"])
-    total_count = int(per_person["count"].sum())
-    avg_rating = float(per_person["mean"].mean()) if len(per_person) > 0 else None
+    total_count = int(len(prior))
+    total_sum = float(prior["qual_rating"].sum())
+    avg_rating = float(total_sum / total_count) if total_count > 0 else None
     is_debut = 1 if total_count == 0 else 0
     return total_count, avg_rating, is_debut
 
@@ -493,25 +520,62 @@ def _query_role_lookup_dict(
         return 0, None, 1
 
     total_count = 0
-    person_means: list[float] = []
+    total_sum = 0.0
     for nconst in target_nconsts:
         entries = role_index.get(nconst)
         if not entries:
             continue
-        p_sum = 0.0
-        p_cnt = 0
         for tk, rating in entries:
             cmp_key = tk * 10_000.0 + 1231.0 if convert_year_to_date else tk
             if cmp_key < cutoff_key:
-                p_sum += rating
-                p_cnt += 1
-        if p_cnt > 0:
-            total_count += p_cnt
-            person_means.append(p_sum / p_cnt)
+                total_sum += rating
+                total_count += 1
 
-    avg_rating = float(sum(person_means) / len(person_means)) if person_means else None
+    avg_rating = float(total_sum / total_count) if total_count > 0 else None
     is_debut = 1 if total_count == 0 else 0
     return total_count, avg_rating, is_debut
+
+
+def _build_people_meta_dict(people_df: pd.DataFrame | None) -> dict[str, PersonMeta]:
+    """Build O(1) nconst -> (primary_name, birth_year, primary_profession) lookup dict."""
+    if people_df is None or people_df.empty or "nconst" not in people_df.columns:
+        return {}
+
+    nconsts = _clean_id_series(people_df["nconst"])
+    valid_mask = nconsts.notna()
+    if not valid_mask.any():
+        return {}
+
+    sub = people_df.loc[valid_mask]
+    names = sub["primary_name"].tolist() if "primary_name" in sub.columns else [None] * len(sub)
+    profs = (
+        sub["primary_profession"].tolist()
+        if "primary_profession" in sub.columns
+        else [None] * len(sub)
+    )
+    birth_arr = (
+        _parse_year_array(sub["birth_year"])
+        if "birth_year" in sub.columns
+        else np.full(len(sub), np.nan, dtype=np.float64)
+    )
+
+    meta: dict[str, PersonMeta] = {}
+    for nconst, raw_name, raw_birth, raw_prof in zip(
+        nconsts.loc[valid_mask].tolist(),
+        names,
+        birth_arr.tolist(),
+        profs,
+        strict=True,
+    ):
+        clean_name = _clean_str(raw_name)
+        clean_prof = _clean_str(raw_prof)
+        if clean_name == r"\N":
+            clean_name = None
+        if clean_prof == r"\N":
+            clean_prof = None
+        birth_year = int(raw_birth) if np.isfinite(raw_birth) else None
+        meta[str(nconst)] = (clean_name, birth_year, clean_prof)
+    return meta
 
 
 class PeopleHistoryIndex:
@@ -524,22 +588,36 @@ class PeopleHistoryIndex:
         *,
         has_date_cols: bool,
         min_num_votes: int,
+        people_meta: dict[str, PersonMeta] | None = None,
     ) -> None:
         self._director_index = director_index
         self._cast_index = cast_index
+        self._people_meta: dict[str, PersonMeta] = people_meta or {}
         self.has_date_cols = has_date_cols
         self.min_num_votes = min_num_votes
+
+    def get_person_meta(self, nconst: str) -> PersonMeta | None:
+        """Tra cuu (primary_name, birth_year, primary_profession) trong O(1)."""
+        return self._people_meta.get(nconst)
 
     @classmethod
     def from_dataframe(
         cls,
         history_df: pd.DataFrame,
         *,
+        people_df: pd.DataFrame | None = None,
         min_num_votes: int | None = None,
     ) -> "PeopleHistoryIndex":
         min_votes = _resolve_min_num_votes(min_num_votes)
+        people_meta = _build_people_meta_dict(people_df)
         if history_df.empty:
-            return cls({}, {}, has_date_cols=True, min_num_votes=min_votes)
+            return cls(
+                {},
+                {},
+                has_date_cols=True,
+                min_num_votes=min_votes,
+                people_meta=people_meta,
+            )
 
         _validate_history_df(history_df)
         has_date_cols = "as_of_date" in history_df.columns or "release_date" in history_df.columns
@@ -560,6 +638,7 @@ class PeopleHistoryIndex:
             cast_index,
             has_date_cols=has_date_cols,
             min_num_votes=min_votes,
+            people_meta=people_meta,
         )
 
     def lookup(
@@ -569,7 +648,7 @@ class PeopleHistoryIndex:
         as_of: date | int,
         top_k: int = 3,
     ) -> dict[str, float | int | None]:
-        """Tra cuu lich su dao dien & top-K dien vien strictly < as_of trong O(1)."""
+        """Tra cuu lich su dao dien (rank-1) & top-K dien vien strictly < as_of trong O(1)."""
         valid_top_k = _validate_top_k(top_k)
         parsed_as_of = _parse_as_of_cutoff(as_of)
 
@@ -585,7 +664,7 @@ class PeopleHistoryIndex:
             cutoff_key = float(parsed_as_of)
 
         convert_year_to_date = use_date_mode and not self.has_date_cols
-        clean_directors = _normalize_nconst_sequence(director_nconsts)
+        clean_directors = _normalize_nconst_sequence(director_nconsts)[:1]
         clean_cast = _normalize_nconst_sequence(cast_nconsts)[:valid_top_k]
 
         dir_count, dir_avg, dir_debut = _query_role_lookup_dict(
@@ -618,7 +697,7 @@ def lookup_people_history_asof(
     top_k: int = 3,
     min_num_votes: int | None = None,
 ) -> dict[str, float | int | None]:
-    """Tra cuu lich su dao dien va top-K dien vien strictly < as_of cho 1 phim moi."""
+    """Tra cuu lich su dao dien (rank-1) va top-K dien vien strictly < as_of cho 1 phim moi."""
     valid_top_k = _validate_top_k(top_k)
     min_votes = _resolve_min_num_votes(min_num_votes)
     parsed_as_of = _parse_as_of_cutoff(as_of)
@@ -626,7 +705,7 @@ def lookup_people_history_asof(
     if not history_df.empty:
         _validate_history_df(history_df)
 
-    clean_directors = _normalize_nconst_sequence(director_nconsts)
+    clean_directors = _normalize_nconst_sequence(director_nconsts)[:1]
     clean_cast = _normalize_nconst_sequence(cast_nconsts)[:valid_top_k]
 
     dir_count, dir_avg, dir_debut = _lookup_role_stats(

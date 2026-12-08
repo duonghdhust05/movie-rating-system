@@ -161,13 +161,8 @@ def test_transformer_ac03_probe_end_to_end_anti_leakage_and_debut(tmp_path: Path
         c_low.close()
 
 
-@pytest.mark.tv3
-@pytest.mark.xfail(
-    strict=True,
-    raises=NotImplementedError,
-    reason="TODO(TV3): implement split_by_year in movierating.modeling.train",
-)
 def test_temporal_split_strictly_ordered() -> None:
+    """[AC-01][TemporalSplit] split_by_year strictly partitions <=2023, 2024, 2025."""
     df = pd.DataFrame(
         {
             "tconst": [f"tt{i}" for i in range(6)],

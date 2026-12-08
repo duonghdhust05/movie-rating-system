@@ -14,7 +14,10 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from movierating.evaluation.xai import build_explainer, explain_single
-from movierating.modeling.train import train_lgbm_baseline
+from movierating.modeling.baselines import ConstantMedianBaseline
+from movierating.modeling.inference import IMDbRatingPredictor
+from movierating.modeling.preprocessing import TabularPreprocessor
+from movierating.modeling.train import train_tabm
 from movierating.preparation.cohort import extract_feature_matrix
 from movierating.preparation.transformer import FeatureTransformer
 from tests.conftest import make_single_val_movie, seed_synthetic_signal_db
@@ -133,7 +136,7 @@ def test_smoke_latency_budget_batch_and_single_inference(tmp_path: Path) -> None
 
     assert len(feature_table) == 500
     assert len(single_x) == 1
-    assert len(single_x.columns) == 33
+    assert len(single_x.columns) == 40
     assert batch_elapsed < 3.0, f"500-row batch took {batch_elapsed:.2f}s (budget: < 3.0s)"
     assert single_elapsed_ms < 200.0, (
         f"Single inference took {single_elapsed_ms:.1f}ms (budget: < 200ms)"
@@ -141,33 +144,70 @@ def test_smoke_latency_budget_batch_and_single_inference(tmp_path: Path) -> None
 
 
 @pytest.mark.tv3
-@pytest.mark.xfail(
-    strict=True,
-    raises=NotImplementedError,
-    reason="TODO(TV3): implement train_lgbm_baseline in movierating.modeling.train",
-)
-def test_lgbm_beats_mean_baseline_on_synthetic_data(tmp_path: Path) -> None:
-    rng = np.random.default_rng(42)
-    n = 120
-    runtime = rng.uniform(80, 180, size=n)
-    rating = np.clip(4.0 + 0.025 * runtime + rng.normal(0, 0.1, size=n), 1.0, 10.0)
-    X = pd.DataFrame({"runtime_minutes": runtime})
-    y = pd.Series(rating)
+def test_tabm_beats_median_baseline_and_roundtrips_checkpoint(tmp_path: Path) -> None:
+    """[SMOKE-TV3][Real-TabM] Real TabM beats ConstantMedianBaseline & reloads bit-for-bit."""
+    conn = seed_synthetic_signal_db(n_train=64, seed=42)
+    try:
+        transformer = FeatureTransformer(
+            processed_dir=tmp_path / "processed",
+            models_dir=tmp_path / "models",
+            reports_dir=tmp_path / "reports",
+        )
+        feature_table = transformer.fit_transform_batch(conn)
+    finally:
+        conn.close()
 
-    model = train_lgbm_baseline(X.iloc[:90], y.iloc[:90])
-    preds = np.clip(model.predict(X.iloc[90:]), 1.0, 10.0)
+    train_df = feature_table.iloc[:48].reset_index(drop=True)
+    val_df = feature_table.iloc[48:].reset_index(drop=True)
 
-    mean_pred = np.full(len(y.iloc[90:]), y.iloc[:90].mean())
-    mae_model = np.mean(np.abs(y.iloc[90:] - preds))
-    mae_mean = np.mean(np.abs(y.iloc[90:] - mean_pred))
+    prep = TabularPreprocessor().fit(train_df)
+    prep.save_npz(tmp_path / "tabular_preprocessing.npz")
+    x_train = prep.transform(train_df)
+    x_val = prep.transform(val_df)
+    y_train = train_df["target_rating"].to_numpy(dtype=np.float32)
+    y_val = val_df["target_rating"].to_numpy(dtype=np.float32)
 
-    assert not np.isnan(preds).any()
-    assert mae_model < mae_mean
+    median_base = ConstantMedianBaseline().fit(train_df)
+    median_mae = float(np.mean(np.abs(y_val - median_base.predict(val_df))))
 
-    artifact_path = tmp_path / "model.joblib"
-    joblib.dump(model, artifact_path)
-    loaded = joblib.load(artifact_path)
-    assert np.allclose(preds, np.clip(loaded.predict(X.iloc[90:]), 1.0, 10.0))
+    result, _ = train_tabm(
+        x_train,
+        y_train,
+        x_val,
+        y_val,
+        experiment_name="E01_TabM",
+        model_dir=tmp_path,
+        model_config={
+            "d_out": 1,
+            "arch_type": "tabm",
+            "n_blocks": 2,
+            "d_block": 64,
+            "dropout": 0.0,
+            "k": 4,
+        },
+        train_config={
+            "seed": 42,
+            "batch_size": 16,
+            "max_epochs": 40,
+            "patience": 15,
+            "time_budget_seconds": 60,
+            "learning_rate": 1e-2,
+            "weight_decay": 1e-4,
+            "min_delta": 1e-4,
+            "loss": "Huber",
+            "huber_delta": 1.0,
+        },
+        device="cpu",
+    )
+
+    assert np.isfinite(result["MAE"])
+    assert result["MAE"] < median_mae, f"Expected TabM MAE < median MAE ({median_mae:.4f})"
+
+    predictor = IMDbRatingPredictor(tmp_path, experiment="E01_TabM", device="cpu")
+    reloaded_preds = predictor.predict(val_df)
+    assert np.isfinite(reloaded_preds).all()
+    reloaded_mae = float(np.mean(np.abs(y_val - reloaded_preds)))
+    assert reloaded_mae == pytest.approx(result["MAE"], abs=1e-5)
 
 
 @pytest.mark.tv4

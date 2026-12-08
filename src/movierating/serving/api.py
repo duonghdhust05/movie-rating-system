@@ -21,9 +21,16 @@ logger = logging.getLogger(__name__)
 
 
 def create_service() -> PredictionService:
-    """Chon MockPredictionService hoac RealPredictionService dua vao settings.USE_MOCK."""
+    """Chon MockPredictionService hoac RealPredictionService (tu dong gan TV3 handover neu co)."""
     if settings.USE_MOCK:
         return MockPredictionService()
+    handover_dir = settings.MODELS_DIR / "IMDb_Model_Handover"
+    for experiment in ("E02_Jina_TabM", "E01_TabM"):
+        if (handover_dir / f"{experiment}.pt").is_file():
+            return RealPredictionService(
+                model_handover_dir=handover_dir,
+                experiment=experiment,
+            )
     return RealPredictionService()
 
 
@@ -48,7 +55,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="Movie Rating Prediction API",
     version="0.2.0",
-    description="Pre-release IMDb rating prediction (33 features) with Conformal Interval & SHAP.",
+    description="Pre-release IMDb rating prediction (38 tabular + text) with TabM + Jina v5 Nano.",
     lifespan=lifespan,
 )
 

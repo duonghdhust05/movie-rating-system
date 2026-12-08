@@ -3,7 +3,8 @@
   "movies_with_rating": 126036,
   "min_num_votes": 100,
   "cohort_after_filter": 54456,
-  "n_features": 33,
+  "n_features": 38,
+  "n_text_columns": 2,
   "splits": {
     "train": 42654,
     "val": 5056,
