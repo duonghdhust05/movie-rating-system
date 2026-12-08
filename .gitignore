@@ -26,6 +26,8 @@ mlartifacts/
 data/raw/*
 data/processed/*
 models/*
+expired/data/processed/*
+expired/models/*
 !data/raw/.gitkeep
 !data/sample/.gitkeep
 !data/processed/.gitkeep

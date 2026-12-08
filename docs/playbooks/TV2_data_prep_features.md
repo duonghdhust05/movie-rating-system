@@ -1,8 +1,11 @@
 # Playbook TV2 — Data Preparation & Feature Engineering
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.2 & §5](../SRS.md)
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.2 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md) | **Audit ngưỡng `>= 100`:** [cohort_threshold_report.md](../reports/cohort_threshold_report.md)
 > **Nhánh Git gợi ý:** `feat/tv2-data-prep-features`
 > **Thư mục sở hữu:** [src/movierating/preparation/](../../src/movierating/preparation/)
+>
+> **Cập nhật phạm vi chính thức (2026-12-08 — Kế hoạch 1-Config IMDb 33 Features):**
+> TV2 bàn giao duy nhất bộ **`data/processed/imdb_processed.parquet` / `.csv`** (54,456 dòng × 38 cột = 5 metadata + 33 features IMDb sạch) kèm `imdb_feature_schema.json`, `models/people_history_*`, và báo cáo chứng minh ngưỡng `MIN_NUM_VOTES = 100` ([cohort_threshold_report.md](../reports/cohort_threshold_report.md)). Các module đa nguồn cũ (`matching.py`, `text_features.py`, `akas_features.py`, `wikidata_extended_features.py`) và artifact 92 cột đã được lưu trữ tại `expired/`.
 
 ---
 
