@@ -1,139 +1,56 @@
-# Playbook TV3 — EDA & Predictive Modeling
+# Playbook & WBS TV3 — EDA & Predictive Modeling (1-Config IMDb 33 Features)
 
-> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả yêu cầu:** [SRS.md §4.3 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md) | **Chứng minh ngưỡng `>= 100` (TV2):** [cohort_threshold_report.md](../reports/cohort_threshold_report.md)
-> **Nhánh Git gợi ý:** `feat/tv3-eda-modeling`
-> **Thư mục sở hữu:** [src/movierating/modeling/](../../src/movierating/modeling/)
-
----
-
-## 1. High-Level — Vai trò & Tầm quan trọng của bạn
-
-Bạn là **kiến trúc sư bộ não dự đoán (Model Builder)**. Nhiệm vụ của bạn không phải chạy bừa một mô hình trong notebook rời rạc, mà là: (1) thực hiện EDA chuyên sâu trên tập phim sạch 2015–2025 (`imdb_processed`), và (2) huấn luyện, so sánh có hệ thống từ Baseline đơn giản đến Gradient Boosting (LightGBM/CatBoost/XGBoost) + tinh chỉnh siêu tham số trên **1 cấu hình dữ liệu chuẩn duy nhất (33 features IMDb sạch)** để đạt hiệu năng tối ưu trong quỹ thời gian hiện có.
-
-- **Bạn nhận từ ai:**
-  - Nhận trực tiếp bộ dữ liệu đã xử lý hoàn chỉnh từ **TV2**: `data/processed/imdb_processed.parquet` (và bản `.csv` tương đương — **54,456 dòng × 38 cột**: 5 cột metadata + **33 cột feature IMDb sạch**, xem [feature_description.md](../feature_description.md)).
-  - Nhận sẵn báo cáo chứng minh ngưỡng `MIN_NUM_VOTES = 100` từ **TV2** ([cohort_threshold_report.md](../reports/cohort_threshold_report.md)) — TV3 **không cần** đọc ngược raw DB hay tự chứng minh lại ngưỡng cắt `< 100`.
-- **Phạm vi đã chốt (Scope Lock — 2026-12-08):**
-  - **Chỉ chạy duy nhất 1 config** trên bộ 33 features của `imdb_processed.parquet` / `.csv`.
-  - **Không chạy Ablation Study nhiều cấu hình** (bỏ Config A/B/C/D, không gộp thêm Wikipedia/Wikidata/AKAs/Plot Embeddings) để tập trung toàn lực vào EDA, so sánh họ mô hình và tối ưu model thật chỉn chu.
-- **Bạn giao cho ai:**
-  1. Giao **các lần chạy thí nghiệm (experiment runs)** + **Best Model Artifact** (`models/best_model.joblib`) cho **TV4** chấm điểm sâu, chạy SHAP, bọc Conformal Prediction và đăng ký Production trên MLflow.
-  2. Giao **bộ biểu đồ EDA 2015–2025** (`docs/reports/eda_*.png`) cho cả nhóm và cho Tab Analytics của **TV5**.
-- **Nếu bạn làm sai, dự án gãy ở đâu?**
-  - Nếu bạn chia train/test ngẫu nhiên (`train_test_split`): mô hình sẽ học trộm xu hướng năm 2025 để đoán phim năm 2018 $\rightarrow$ sai phương pháp luận.
-  - Nếu bạn chỉnh tham số (tuning) trên tập `Test 2025`: kết quả test mất tính khách quan, dễ bị hội đồng bắt bẻ.
+> **Tài liệu gốc:** [00_MASTER_GUIDE_AND_PRE_WAVE0.md](./00_MASTER_GUIDE_AND_PRE_WAVE0.md) | **Đặc tả SRS v2.0:** [SRS.md §4.3 & §5](../SRS.md) | **Mô tả 33 Features:** [feature_description.md](../feature_description.md) | **Audit ngưỡng `>= 100` (TV2):** [cohort_threshold_report.md](../reports/cohort_threshold_report.md)  
+> **Nhánh Git:** `feat/tv3-eda-modeling`  
+> **Thư mục sở hữu:** [src/movierating/modeling/](../../src/movierating/modeling/)  
+> **Phạm vi v2.0 (2026-12-08):** Chỉ chạy **1 cấu hình duy nhất** trên `data/processed/imdb_processed.parquet` (54,456 dòng × 33 features IMDb sạch). **Không chạy Ablation đa config** (`ablation.py` đã lưu trữ tại `expired/src/movierating/modeling/ablation.py`).
 
 ---
 
-## 2. Kiến thức chuyên môn cốt lõi (Zero-to-One)
+## 1. Vai trò & Ranh giới Bàn giao
 
-1. **EDA (Exploratory Data Analysis) — Khám phá dữ liệu có mục đích:** Không vẽ biểu đồ cho đẹp mà để trả lời câu hỏi thiết kế model: thể loại nào có điểm trung bình cao hơn? Xu hướng điểm theo năm có bị trôi (shift) không? Những biến hợp lệ tại `t₀` tương quan ra sao với `averageRating`?
-2. **Temporal Split (Chia tập theo thời gian):**
-   - `Train (<= 2023)`: dùng để mô hình học.
-   - `Validation (2024)`: dùng để chọn thuật toán tốt nhất và tinh chỉnh tham số (Optuna).
-   - `Test (2025)`: **khóa chặt**, chỉ mang ra chấm điểm đúng 1 lần sau khi chốt xong hết để báo cáo trung thực.
-3. **Gradient Boosting (LightGBM / CatBoost / XGBoost) vs Random Forest:**
-   - Với dữ liệu dạng bảng (Tabular) có giá trị thiếu có chủ đích (`NaN` ở `runtime_minutes` 1.31% và đặc biệt ở lịch sử đạo diễn/diễn viên mới: `director_prev_avg_rating` 61.63%, `cast_top3_prev_avg_rating` 30.73%), **LightGBM** và **CatBoost** là lựa chọn hàng đầu: huấn luyện nhanh, xử lý tự nhiên giá trị thiếu (`NaN`) kết hợp cùng cờ `is_debut_director` / `is_debut_cast`, và đạt độ chính xác vượt trội.
-4. **Single-Config Benchmarking (So sánh có hệ thống trên 1 cấu hình chốt):**
-   - Thay vì dàn trải chạy nhiều cấu hình dữ liệu khác nhau, toàn bộ các mô hình đều chạy công bằng trên cùng 1 tập 33 features (`imdb_processed`): `GenreMeanBaseline` $\rightarrow$ `RandomForest` $\rightarrow$ `LightGBM` / `XGBoost` / `CatBoost` $\rightarrow$ `Optuna Tuned Best Model`.
-   - Mức đóng góp của từng nhóm đặc trưng (`runtime_minutes`, 26 `genre_*`, 6 `history_features`) sẽ được giải trình trực tiếp thông qua **Feature Importance** và **SHAP Summary Plot** (phối hợp TV4).
-
----
-
-## 3. Bắt đầu ngay TRƯỚC buổi họp Wave 0 (Pre-Wave-0 Self-Start)
-
-Các file khung trong `src/movierating/modeling/` đã tạo sẵn. Bạn có thể làm **4 việc này ngay hôm nay** trước buổi họp chốt Wave 0:
-
-1. **Hoàn thiện `split_by_year()` và `train_lgbm_baseline()` trong [src/movierating/modeling/train.py](../../src/movierating/modeling/train.py):** Viết sẵn khung nhận DataFrame có `release_year` và `target_rating`.
-2. **Cài đặt 2 baseline trong [src/movierating/modeling/baselines.py](../../src/movierating/modeling/baselines.py):** `GenreMeanBaseline` và `train_random_forest_baseline()`.
-3. **Mở [tests/ml_invariants/test_behavioral_smoke.py](../../tests/ml_invariants/test_behavioral_smoke.py)**, gỡ `@pytest.mark.xfail(...)` sau khi cài đặt và chạy `uv run pytest tests/ml_invariants/test_behavioral_smoke.py -v` theo chuẩn 3-Tier Pipeline Gate.
-4. **Chuẩn bị hàm vẽ biểu đồ trong [src/movierating/modeling/eda.py](../../src/movierating/modeling/eda.py)** xuất tự động các ảnh PNG vào `docs/reports/`.
+Bạn là **Data Scientist / ML Modeler**:
+- **Nhận từ TV2:** `data/processed/imdb_processed.parquet` & `.csv` (**54,456 phim**: `42,654` train / `5,056` val 2024 / `4,278` test 2025 / `2,468` prospective), kèm [feature_description.md](../feature_description.md) và [cohort_threshold_report.md](../reports/cohort_threshold_report.md).
+- **Nhận từ TV4 (Wave 1 — Priority 1):** `compute_regression_metrics()` trong [metrics.py](../../src/movierating/evaluation/metrics.py) và `setup_mlflow()` / `log_model_run()` trong [registry.py](../../src/movierating/evaluation/registry.py) để chấm điểm và log MLflow thống nhất.
+- **Bàn giao cho TV4 & TV5:**
+  1. 4 biểu đồ EDA (`docs/reports/eda_*.png`) + bảng so sánh mô hình (`docs/reports/model_comparison.csv`) cho Tab 2 Streamlit (TV5) và báo cáo.
+  2. Toàn bộ MLflow experiment runs + 2 model artifact chốt sau Optuna: bản **`Train`-fitted** (để TV4 calibrate Conformal 80% trên `Val 2024` không overfit) và **`models/best_model.joblib`**.
+- **Ràng buộc bắt buộc:**
+  - Tuyệt đối dùng `extract_feature_matrix(df)` từ [cohort.py](../../src/movierating/preparation/cohort.py) để lấy đúng 33 cột `X` sạch (`NFR-ML-02`).
+  - **Khóa chặt `split == 'test'` (năm 2025):** Không dùng `Test 2025` cho EDA chọn biến, so sánh mô hình hay Optuna tuning (`NFR-ML-02`).
 
 ---
 
-## 4. Low-Level Step-by-Step Guide (Wave 1 $\rightarrow$ Wave 2 $\rightarrow$ Wave 3)
+## 2. WBS Chi tiết & Ánh xạ Yêu cầu SRS v2.0
 
-### Wave 1 — EDA & Baselines trên `imdb_processed` (33 Features)
-
-- **Bước 1.1: Chạy EDA trên tập sạch `imdb_processed.parquet` ([src/movierating/modeling/eda.py](../../src/movierating/modeling/eda.py))**
-  - Đọc trực tiếp `data/processed/imdb_processed.parquet` (hoặc `imdb_processed.csv`). *(Phần chứng minh ngưỡng `numVotes >= 100` vs `< 100` đã do TV2 hoàn tất tại [cohort_threshold_report.md](../reports/cohort_threshold_report.md) — TV3 dẫn chiếu lại, không cần làm trùng.)*
-  - Xuất 4 biểu đồ chuẩn (lưu PNG vào `docs/reports/eda_*.png` để gắn vào slide & Streamlit Tab 2):
-    1. Phân bố `target_rating` tổng thể và so sánh theo lát cắt `eval_num_votes` (`100–999` vs `>= 1000`).
-    2. Điểm trung bình theo các thể loại chính (`genre_*`, ví dụ: Documentary/Animation so với Horror/Action).
-    3. Xu hướng điểm trung bình theo năm 2015–2025 (kiểm tra xem phân bố điểm có bị dịch chuyển theo thời gian không).
-    4. Quan hệ & ma trận tương quan giữa các biến số hợp lệ tại `t₀` (`runtime_minutes`, `director_prev_avg_rating`, `cast_top3_prev_avg_rating`, `is_debut_director`, `is_debut_cast`) với `target_rating`.
-
-- **Bước 1.2: Xây dựng 3 Baseline chuẩn ([src/movierating/modeling/baselines.py](../../src/movierating/modeling/baselines.py))**
-  - Dùng `extract_feature_matrix(df)` từ `movierating.preparation.cohort` để tách đúng 33 cột `X` sạch và đảm bảo không lọt leakage.
-  - Baseline 1 — `GenreMeanBaseline`: Dự đoán điểm bằng trung bình của thể loại chính trong tập `train <= 2023`.
-  - Baseline 2 — `RandomForestBaseline`: `Pipeline([SimpleImputer(strategy="median"), RandomForestRegressor(n_estimators=200, max_features=0.2, min_samples_leaf=5, random_state=42)])` (chỉ fit `SimpleImputer` trên `train`).
-  - Baseline 3 — `BasicLGBM`: `LGBMRegressor(random_state=42)` chạy mặc định trên bộ 33 features của `imdb_processed`.
-  - Log toàn bộ metrics (`val_mae`, `val_rmse`, `val_r2`) lên MLflow (phối hợp với TV4).
-
-### Wave 2 — Model Comparison & Optuna Tuning (1 Config Duy Nhất — Không chạy Ablation)
-
-- **Bước 2.1: Huấn luyện & So sánh 4 họ mô hình ([src/movierating/modeling/train.py](../../src/movierating/modeling/train.py))**
-  - Đọc `data/processed/imdb_processed.parquet` (33 features IMDb sạch).
-  - Xác nhận tách đúng `X_train, y_train` (`split == 'train'`), `X_val, y_val` (`split == 'val'`), và **khóa chặt `test` (`2025`)**.
-  - Chạy lần lượt 4 thuật toán trên **cùng 1 config 33 features**: `RandomForestRegressor`, `LGBMRegressor`, `XGBRegressor`, `CatBoostRegressor`.
-  - Xuất bảng so sánh vào `docs/reports/model_comparison.csv`:
-
-| Model (33 IMDb Features) | Val MAE (2024) | Val RMSE (2024) | Val R² (2024) | Train Time (s) |
-| :--- | :--- | :--- | :--- | :--- |
-| Genre Mean Baseline | ... | ... | ... | ... |
-| Random Forest Baseline | ... | ... | ... | ... |
-| LightGBM | ... | ... | ... | ... |
-| XGBoost | ... | ... | ... | ... |
-| CatBoost | ... | ... | ... | ... |
-
-- **Bước 2.2: Tinh chỉnh tham số bằng Optuna ([src/movierating/modeling/tune.py](../../src/movierating/modeling/tune.py))**
-  - *(Ghi chú phạm vi: Bỏ hoàn toàn `ablation.py` đa config A/B/C/D theo quyết định chốt 1 config duy nhất ngày 2026-12-08.)*
-  - Chọn họ mô hình tốt nhất từ Bước 2.1, dùng `optuna` chạy 30–50 trials tối ưu `learning_rate`, `num_leaves`, `max_depth`, `min_child_samples`, `subsample`, `colsample_bytree` **CHỈ TRÊN `Val 2024`**.
-  - Train lại mô hình tốt nhất trên `Train + Val (<= 2024)` (hoặc giữ riêng bản fit `Train <= 2023` nếu TV4 cần calibrate Conformal trên `Val 2024` — thống nhất 2 artifact rõ ràng với TV4), lưu vào `models/best_model.joblib` và đẩy run lên MLflow cho TV4.
-
-### Wave 3 — Cải tiến theo Error Analysis & Thử nghiệm `sample_weight` (Tùy chọn)
-- **Bước 3.1:** Nhận danh sách 20 phim dự đoán lệch nhất trên tập `Test 2025` từ **TV4** (tập trung vào nhóm `is_debut_director == 1`, `is_debut_cast == 1`, phim ít vote `100–250`, hoặc thể loại có phương sai lớn như Documentary/Horror) để rà soát lỗi mô hình.
-- **Bước 3.2 (Tùy chọn nếu còn thời gian):** Trên tập **`Val 2024`** (khóa chặt `Test 2025`), thử so sánh model train thường với model dùng `sample_weight = log1p(eval_num_votes)` (tính từ metadata ngoài `X`, **không** đưa `eval_num_votes` vào `X`) để kiểm tra xem có giảm MAE trên nhóm phim phổ biến `>= 1000` votes hay không.
+| Mã WBS | Gói công việc chi tiết | Ánh xạ SRS (`FR` / `NFR`) | File & Hàm thực thi | Tiêu chí Nghiệm thu (DoD) | Phụ thuộc / Handoff | Trạng thái |
+| :--- | :--- | :--- | :--- | :--- | :--- | :---: |
+| **`W3.1`** | **EDA 2015–2025 trên tập sạch `imdb_processed`:** Xuất tự động 4 biểu đồ PNG vào `docs/reports/eda_*.png`: (1) phân bố `target_rating` theo lát cắt `eval_num_votes` (`100–999` vs `>= 1000`), (2) điểm TB theo các thể loại chính `genre_*`, (3) xu hướng điểm 2015–2025, (4) tương quan & phân bố các biến số `t₀` (`runtime_minutes`, `director_prev_avg_rating`, `cast_top3_prev_avg_rating`, `is_debut_*`). *(Dẫn chiếu `cohort_threshold_report.md` của TV2 cho ngưỡng `< 100`.)* | `FR-ML-01`, `NFR-MT-01` | [eda.py](../../src/movierating/modeling/eda.py) | Sinh đủ 4 file `docs/reports/eda_*.png` rõ nét, không lỗi; hiển thị tự động trên Tab 2 UI TV5. | Đọc `imdb_processed.parquet` (TV2) → giao TV5 | `Ready` |
+| **`W3.2`** | **Temporal Split & 3 Baselines chuẩn:** Cài đặt `split_by_year()` (`<=2023` train, `2024` val, `2025` test) và 3 baseline trên đúng 33 features: `GenreMeanBaseline`, `RandomForestBaseline` (bọc `Pipeline([SimpleImputer(strategy="median"), RandomForestRegressor(...)])` chỉ fit `train`), và `BasicLGBM` mặc định (`random_state=42`). | `FR-ML-02`, `NFR-ML-02`, `NFR-RL-04`, `NFR-MT-02` | [baselines.py](../../src/movierating/modeling/baselines.py), [train.py](../../src/movierating/modeling/train.py) | Gỡ `@pytest.mark.xfail` ở `test_temporal_split_strictly_ordered` & `test_lgbm_beats_mean_baseline_on_synthetic_data`; thêm unit tests cho `GenreMeanBaseline` & `RandomForestBaseline`. | Mở khóa Gate 2A | `Ready` |
+| **`W3.3`** | **Benchmark 4 họ mô hình (1 Config 33 Features):** Train & so sánh công bằng `RandomForestRegressor`, `LGBMRegressor`, `XGBRegressor`, `CatBoostRegressor` cùng `GenreMeanBaseline` trên `Val 2024` dùng `compute_regression_metrics()` (TV4); log toàn bộ runs lên MLflow; xuất `docs/reports/model_comparison.csv` (`model`, `val_mae`, `val_rmse`, `val_r2`, `within_0_5_pct`, `within_1_0_pct`, `train_time_s`). | `FR-ML-03`, `NFR-ML-01`, `NFR-ML-02`, `NFR-RL-04`, `NFR-OB-01` | [train.py](../../src/movierating/modeling/train.py), `docs/reports/model_comparison.csv` | Đủ 5 dòng mô hình; mô hình tốt nhất giảm `Val 2024 MAE >= 5.0%` so với `GenreMeanBaseline`; toàn bộ run có trên MLflow UI. | Cần `W4.1` (`metrics.py`, `registry.py`) từ TV4 | `Ready (chờ W4.1)` |
+| **`W3.4`** | **Optuna Tuning & Model Freeze (`Val 2024` only):** Chạy `>= 30` trials tối ưu siêu tham số cho họ mô hình tốt nhất **chỉ trên `Val 2024`** (`random_state=42`); lưu 2 artifact rõ ràng: bản `Train`-fitted (cho Conformal calibration của TV4 trên `Val 2024`) và `models/best_model.joblib`; log lên MLflow. | `FR-ML-04`, `NFR-ML-01`, `NFR-RL-04`, `NFR-OB-01` | [tune.py](../../src/movierating/modeling/tune.py), `models/best_model.joblib` | Tái lập được theo seed; `joblib.load()` khớp dự đoán `atol=1e-12`; vượt `GenreMeanBaseline >= 5%` trên `Val 2024`. | Bàn giao TV4 (Gate 2B) | `Planned (sau W3.3)` |
+| **`W3.5`** | *(Tùy chọn Wave 3 — Error Analysis & `sample_weight`)* Nhận Top-20 lỗi `Test 2025` từ TV4; chạy thí nghiệm phụ trên `Val 2024` so sánh train thường vs `sample_weight = log1p(eval_num_votes)` (tính từ metadata ngoài `X`). | `FR-ML-03`, `NFR-ML-02` | [train.py](../../src/movierating/modeling/train.py) | Chỉ giữ nếu cải thiện thực tế trên `Val 2024`; không đưa `eval_num_votes` vào `X`. | Phối hợp TV4 Wave 3 | `Optional` |
 
 ---
 
-> **Cập nhật bàn giao chính thức từ TV2 (2026-12-08 — Chốt 1 Config Duy Nhất):**
-> - Dữ liệu bàn giao chuẩn: **`data/processed/imdb_processed.parquet`** (1.10 MB) và **`data/processed/imdb_processed.csv`** (5.85 MB) gồm **`54,456` phim** (`42,654` train / `5,056` val 2024 / `4,278` test 2025 / `2,468` prospective) × **38 cột** (5 metadata + **33 features IMDb sạch**).
-> - Tài liệu mô tả đầy đủ 33 cột: [feature_description.md](../feature_description.md).
-> - Bằng chứng định lượng ngưỡng `MIN_NUM_VOTES = 100`: [cohort_threshold_report.md](../reports/cohort_threshold_report.md) và [cohort_threshold_audit.png](../reports/cohort_threshold_audit.png).
-> - **Không chạy `ablation.py` đa cấu hình**; toàn bộ thí nghiệm của TV3 và đánh giá của TV4 khóa chặt trên bộ 33 features này.
+## 3. Lưu ý Kỹ thuật & Lệnh Kiểm thử
+
+- **Xử lý 3 cột có `NaN` có chủ đích** (`runtime_minutes`: 1.31%, `director_prev_avg_rating`: 61.63%, `cast_top3_prev_avg_rating`: 30.73%):
+  - **LightGBM / XGBoost / CatBoost:** Giữ nguyên `NaN` (native handling) kết hợp 2 cờ `is_debut_director`, `is_debut_cast`.
+  - **RandomForest:** Bắt buộc dùng `SimpleImputer(strategy="median")` chỉ `fit` trên `X_train`.
+
+```bash
+uv run ruff check src/movierating/modeling tests/
+uv run pytest tests/ml_invariants/test_anti_leakage.py tests/ml_invariants/test_behavioral_smoke.py -v
+```
 
 ---
 
-## 5. TDD Plan (3-Tier Pipeline Gate)
+## 4. Kịch bản Bảo vệ (Q&A Defense Cheat-Sheet)
 
-Các test modeling hiện nằm trong [tests/ml_invariants/test_behavioral_smoke.py](../../tests/ml_invariants/test_behavioral_smoke.py) (đang đánh dấu `@pytest.mark.xfail(strict=True, raises=NotImplementedError)` cho các hàm chưa cài). Khi hoàn thiện `split_by_year`, `GenreMeanBaseline`, `train_lgbm_baseline`, hãy gỡ `xfail`, bổ sung unit test mới trong `tests/unit/` và chạy `uv run pytest tests/ -v`:
-
-| ID | Tên Test | Đầu vào giả lập | Kết quả kỳ vọng |
-| :--- | :--- | :--- | :--- |
-| `T3.1` | `test_temporal_split_strictly_ordered` | DataFrame có các năm `2021..2026` | Không có `tconst` trùng giữa train/val/test; `max(train_year) <= 2023`, `val == 2024`, `test == 2025`. |
-| `T3.2` | `test_lgbm_beats_mean_baseline_on_synthetic_data` | Dữ liệu giả 120 dòng có quy luật `rating = 4 + 0.025*runtime` | Dự đoán không có `NaN`, `val_mae` của LightGBM thấp hơn Mean Baseline, save/load `joblib` cho kết quả khớp tuyệt đối. |
-
----
-
-## 6. Expected Output & Definition of Done (DoD)
-
-| Giai đoạn | Đầu ra cụ thể | Người nghiệm thu |
-| :--- | :--- | :--- |
-| **Pre-Wave-0** | `train.py`, `baselines.py` khung chuẩn + `test_modeling.py` chạy xanh | TV4 |
-| **Wave 1** | Bộ biểu đồ EDA 2015–2025 (`docs/reports/eda_*.png`) + 3 Baselines trên `imdb_processed` | Nhóm & TV4 |
-| **Wave 2** | `model_comparison.csv` (4 họ mô hình trên 33 features) + `models/best_model.joblib` sau Optuna logged lên MLflow | TV4 |
-| **Wave 3** | Model tinh chỉnh sau Error Analysis / `sample_weight` (nếu có cải thiện trên `Val 2024`) | TV4, TV5 |
-
----
-
-## 7. Kịch bản bảo vệ (Q&A Defense Cheat-Sheet)
-
-1. **Hội đồng hỏi:** *"Tại sao nhóm lại chia train/test theo năm (2023 / 2024 / 2025) thay vì K-Fold Cross-Validation ngẫu nhiên?"*
-   - **Trả lời:** Vì bài toán thực tế là dự đoán phim *tương lai* từ dữ liệu *quá khứ*. Nếu chia ngẫu nhiên, phim năm 2025 lọt vào tập train sẽ vô tình cung cấp thông tin xu hướng thị trường và điểm diễn viên tương lai cho phim năm 2018. Temporal Split phản ánh đúng hiệu năng khi triển khai thật.
-2. **Hội đồng hỏi:** *"Tại sao nhóm ưu tiên LightGBM/CatBoost và metric MAE?"*
-   - **Trả lời:** LightGBM/CatBoost xử lý tự nhiên giá trị thiếu có chủ đích (như đạo diễn/diễn viên mới chưa có lịch sử phim trước đó), tốc độ huấn luyện nhanh và vượt trội trên dữ liệu bảng; còn MAE đo trực tiếp độ lệch trung bình theo thang điểm 10 của IMDb nên rất dễ diễn giải.
-3. **Hội đồng hỏi:** *"Tại sao nhóm chốt 1 cấu hình 33 features IMDb thay vì làm Ablation nhiều nguồn?"*
-   - **Trả lời:** Bộ 33 features trong `imdb_processed` đảm bảo 100% độ phủ đồng nhất trên toàn bộ 54,456 phim (không bị thiên lệch chọn mẫu như nguồn crawl ngoài chỉ phủ một phần), hoàn toàn sạch về `as-of t₀`, giúp so sánh công bằng các họ mô hình và phân tích đóng góp từng nhóm đặc trưng (`runtime`, `genres`, `history_features`) rõ ràng qua SHAP.
-4. **Hội đồng hỏi:** *"Nhóm có bị overfit tập Test 2025 khi tối ưu tham số Optuna không?"*
-   - **Trả lời:** Không, toàn bộ Optuna tuning chỉ đánh giá trên tập Validation 2024; tập Test 2025 được khóa kín và chỉ chấm điểm một lần duy nhất ở bước đánh giá cuối cùng.
+1. **Hội đồng hỏi:** *"Tại sao nhóm chia train/val/test theo năm (<=2023 / 2024 / 2025) thay vì K-Fold ngẫu nhiên?"*
+   - **Trả lời:** Bài toán thực tế dự đoán phim tương lai từ quá khứ. Chia ngẫu nhiên làm lộ xu hướng thị trường và điểm lịch sử diễn viên tương lai vào tập train; Temporal Split phản ánh đúng hiệu năng triển khai thật.
+2. **Hội đồng hỏi:** *"Tại sao nhóm chốt 1 cấu hình 33 features IMDb thay vì làm Ablation nhiều nguồn?"*
+   - **Trả lời:** Bộ 33 features trong `imdb_processed` đảm bảo 100% độ phủ đồng nhất trên toàn bộ 54,456 phim (không bị thiên lệch chọn mẫu), hoàn toàn sạch `as-of t₀`; thay cho Ablation đa nguồn, nhóm so sánh chặt 4 họ mô hình và phân tích mức đóng góp từng nhóm đặc trưng (`runtime`, `genres`, `history_features`) qua SHAP.
+3. **Hội đồng hỏi:** *"Làm sao chứng minh Optuna tuning không overfit tập Test 2025?"*
+   - **Trả lời:** Toàn bộ Optuna trials và lựa chọn mô hình chỉ chạy trên `Val 2024`; tập `Test 2025` bị khóa kín và do TV4 chấm độc lập đúng 1 lần duy nhất sau khi chốt mô hình.
