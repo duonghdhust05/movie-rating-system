@@ -43,7 +43,7 @@ class MockPredictionService:
         resolved_id = req.imdb_id or "tt0000000"
         year = req.release_year or 2026
         resolved_as_of = req.as_of_date or date(year, 7, 15)
-        return PredictResponse(
+        response = PredictResponse(
             imdb_id=resolved_id,
             title=resolved_title,
             as_of_date=resolved_as_of,
@@ -51,13 +51,29 @@ class MockPredictionService:
             confidence_interval=ConfidenceInterval(lower=6.75, upper=8.15, coverage=0.80),
             top_factors=[
                 ShapFactor(feature="director_prev_avg_rating", value=7.90, shap_impact=0.45),
-                ShapFactor(feature="budget_usd", value=85_000_000, shap_impact=0.21),
+                ShapFactor(feature="cast_top3_prev_avg_rating", value=7.35, shap_impact=0.21),
                 ShapFactor(feature="runtime_minutes", value=142, shap_impact=0.12),
+                ShapFactor(feature="genre_Drama", value=1, shap_impact=0.08),
             ],
             model_version="mock-v0.1",
             data_source="mock_service",
             warnings=["Dang chay che do Mock (USE_MOCK=true) de phat trien song song."],
         )
+        self._history.insert(
+            0,
+            {
+                "imdb_id": response.imdb_id,
+                "title": response.title,
+                "as_of_date": response.as_of_date.isoformat(),
+                "y_hat": response.predicted_rating,
+                "ci_lower": response.confidence_interval.lower,
+                "ci_upper": response.confidence_interval.upper,
+                "actual_rating": None,
+                "model_version": response.model_version,
+            },
+        )
+        self._history = self._history[:100]
+        return response
 
     def get_history(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._history[:limit]
@@ -67,7 +83,7 @@ class RealPredictionService:
     """Service tich hop that: TV1 fetch_movie_ondemand -> TV2 FeatureTransformer -> TV4 Model/SHAP.
 
     Truyen req.as_of_date (neu co, vd T-7) xuong TV1/TV2 va giu nguyen data_source
-    ('ondemand_wikidata_imdb' hoac 'ondemand_tmdb_fallback') trong PredictResponse.
+    ('imdb_tsv') trong PredictResponse theo contract 33 features IMDb sach.
     """
 
     def predict(self, req: PredictRequest) -> PredictResponse:
