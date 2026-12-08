@@ -1,8 +1,11 @@
 """FastAPI application theo Prediction API Contract (Owner: TV5)."""
 
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 
 from movierating.config import settings
 from movierating.ingestion.ondemand import MovieNotFoundError
@@ -11,7 +14,10 @@ from movierating.serving.service import (
     MockPredictionService,
     PredictionService,
     RealPredictionService,
+    ServiceNotReadyError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def create_service() -> PredictionService:
@@ -21,12 +27,30 @@ def create_service() -> PredictionService:
     return RealPredictionService()
 
 
+_service: PredictionService = create_service()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Nap san model/PeopleHistoryIndex khi khoi dong va dong DB sach khi tat."""
+    startup_fn = getattr(_service, "startup", None)
+    if callable(startup_fn):
+        try:
+            startup_fn()
+        except ServiceNotReadyError as exc:
+            logger.warning("API started with unready service: %s", exc)
+    yield
+    close_fn = getattr(_service, "close", None)
+    if callable(close_fn):
+        close_fn()
+
+
 app = FastAPI(
     title="Movie Rating Prediction API",
-    version="0.1.0",
-    description="Pre-release IMDb rating prediction with Conformal Interval & SHAP.",
+    version="0.2.0",
+    description="Pre-release IMDb rating prediction (33 features) with Conformal Interval & SHAP.",
+    lifespan=lifespan,
 )
-_service: PredictionService = create_service()
 
 
 @app.get("/health")
@@ -43,9 +67,16 @@ def predict(req: PredictRequest) -> PredictResponse:
         return _service.predict(req)
     except MovieNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ServiceNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/predictions/history")
-def predictions_history(limit: int = 50) -> list[dict[str, Any]]:
+def predictions_history(
+    limit: int = Query(default=50, ge=1, le=500),
+) -> list[dict[str, Any]]:
     """Tra ve lich su cac phim da du doan (phuc vu Tab Live Tracking tren UI)."""
-    return _service.get_history(limit=limit)
+    try:
+        return _service.get_history(limit=limit)
+    except ServiceNotReadyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
