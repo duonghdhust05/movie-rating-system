@@ -1,11 +1,15 @@
 """Tier 2 Contract Tests: FastAPI /health, /predict (200/404/422), and /predictions/history."""
 
+from pathlib import Path
+
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
 from movierating.ingestion.ondemand import MovieNotFoundError
 from movierating.schemas import PredictRequest, PredictResponse
 from movierating.serving import api as api_module
+from movierating.serving.service import ServiceNotReadyError
 
 pytestmark = pytest.mark.contract
 
@@ -70,8 +74,38 @@ def test_predict_maps_movie_not_found_to_404(monkeypatch: pytest.MonkeyPatch) ->
     assert resp_by_id.json() == {"detail": "Movie tt99999999 not found"}
 
 
-def test_ui_coverage_status_helper() -> None:
-    from ui.app import coverage_status
+def test_predictions_history_validates_limit_bounds() -> None:
+    assert client.get("/predictions/history?limit=0").status_code == 422
+    assert client.get("/predictions/history?limit=-5").status_code == 422
+    assert client.get("/predictions/history?limit=501").status_code == 422
+    assert client.get("/predictions/history?limit=10").status_code == 200
+
+
+def test_predict_and_history_map_service_not_ready_to_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _UnreadyService:
+        def predict(self, req: PredictRequest) -> PredictResponse:
+            _ = req
+            raise ServiceNotReadyError("Model not loaded yet")
+
+        def get_history(self, limit: int = 50) -> list[dict[str, object]]:
+            _ = limit
+            raise ServiceNotReadyError("DB not ready")
+
+    monkeypatch.setattr(api_module, "_service", _UnreadyService())
+
+    resp_pred = client.post("/predict", json={"imdb_id": "tt15398776"})
+    assert resp_pred.status_code == 503
+    assert "Model not loaded yet" in resp_pred.json()["detail"]
+
+    resp_hist = client.get("/predictions/history")
+    assert resp_hist.status_code == 503
+    assert "DB not ready" in resp_hist.json()["detail"]
+
+
+def test_ui_coverage_status_and_tracking_helpers(tmp_path: Path) -> None:
+    from ui.app import collect_analytics_images, coverage_status, summarize_tracking_metrics
 
     assert coverage_status({"actual_rating": 7.5, "ci_lower": 7.0, "ci_upper": 8.0}) == (
         "Trong khoảng"
@@ -85,3 +119,19 @@ def test_ui_coverage_status_helper() -> None:
     assert coverage_status({"actual_rating": 7.5, "ci_lower": None, "ci_upper": 8.0}) == (
         "Chưa có khoảng dự đoán"
     )
+
+    history = pd.DataFrame(
+        [
+            {"y_hat": 7.5, "ci_lower": 7.0, "ci_upper": 8.0, "actual_rating": 7.7},
+            {"y_hat": 6.0, "ci_lower": 5.5, "ci_upper": 6.5, "actual_rating": 7.0},
+            {"y_hat": 7.2, "ci_lower": 6.5, "ci_upper": 7.9, "actual_rating": None},
+        ]
+    )
+    kpis = summarize_tracking_metrics(history)
+    assert kpis == {"total": 3, "with_actual": 2, "coverage_pct": 50.0, "live_mae": 0.6}
+
+    (tmp_path / "cohort_threshold_audit.png").write_bytes(b"png")
+    (tmp_path / "eda_genres.png").write_bytes(b"png")
+    (tmp_path / "shap_summary.png").write_bytes(b"png")
+    names = [path.name for _, path in collect_analytics_images(tmp_path)]
+    assert names == ["cohort_threshold_audit.png", "eda_genres.png", "shap_summary.png"]

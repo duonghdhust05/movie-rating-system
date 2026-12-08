@@ -23,8 +23,8 @@ jobs:
 
       - name: Gate 1 - Ruff lint and format check
         run: |
-          uv run ruff check .
-          uv run ruff format --check src/movierating/preparation/ tests/
+          uv run ruff check src tests ui
+          uv run ruff format --check src/movierating/preparation/ src/movierating/serving/ ui/ tests/
 
       - name: Gate 2 - Tier 1 Unit & Tier 2 Contract tests
         run: uv run pytest tests/unit/ tests/contracts/ -v

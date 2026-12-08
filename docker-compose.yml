@@ -1,5 +1,4 @@
 services:
-  # TODO(TV5 - Wave 3): Bo sung service postgres va doi DATABASE_URL sang postgresql+psycopg://...
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.14.3
     ports:
@@ -12,6 +11,12 @@ services:
       --default-artifact-root /mlflow/artifacts
     volumes:
       - ./mlruns:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   api:
     build: .
@@ -19,17 +24,22 @@ services:
       - "8000:8000"
     environment:
       - USE_MOCK=${USE_MOCK:-true}
-      - DATABASE_URL=${DATABASE_URL:-duckdb:///data/movierating.duckdb}
+      - DATABASE_URL=${DATABASE_URL:-duckdb:///data/processed/movierating.duckdb}
       - PREDICTION_OFFSET_DAYS=${PREDICTION_OFFSET_DAYS:-0}
       - MIN_NUM_VOTES=${MIN_NUM_VOTES:-100}
-      - ENABLE_TMDB_FALLBACK=${ENABLE_TMDB_FALLBACK:-false}
-      - TMDB_API_KEY=${TMDB_API_KEY:-}
       - MLFLOW_TRACKING_URI=http://mlflow:5000
     volumes:
       - ./data:/app/data
       - ./models:/app/models
     depends_on:
-      - mlflow
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   ui:
     build: .
@@ -38,5 +48,8 @@ services:
     environment:
       - API_BASE_URL=http://api:8000
     command: ["uv", "run", "streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    volumes:
+      - ./docs/reports:/app/docs/reports:ro
     depends_on:
-      - api
+      api:
+        condition: service_healthy

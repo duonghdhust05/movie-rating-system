@@ -2,14 +2,21 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# Cai dat libgomp1 (bat buoc cho LightGBM/XGBoost tren Debian slim)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Cai dat uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-COPY pyproject.toml README.md ./
+# Tan dung Docker layer cache: cai dependencies tu uv.lock truoc khi copy ma nguon
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+
 COPY src ./src
 COPY ui ./ui
-
-RUN uv sync --no-dev
+RUN uv sync --frozen --no-dev
 
 EXPOSE 8000 8501
 
