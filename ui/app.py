@@ -15,6 +15,8 @@ REPORTS_DIR = Path(__file__).resolve().parents[1] / "docs" / "reports"
 COVERAGE_STYLES = {
     "Within interval": "background-color: #166534; color: #ffffff",
     "Outside interval": "background-color: #991b1b; color: #ffffff",
+    "Pending (< 100 votes)": "background-color: #92400e; color: #ffffff",
+    "Historical snapshot (pre-prediction)": "background-color: #475569; color: #ffffff",
 }
 
 DEMO_PRESETS: dict[str, dict[str, Any]] = {
@@ -51,7 +53,7 @@ def show_prediction(data: dict[str, Any]) -> None:
     for warning in data.get("warnings", []):
         st.warning(warning)
 
-    st.markdown("#### Key Factors (SHAP)")
+    st.markdown("#### Key Factors (Local Occlusion / SHAP)")
     if not data.get("top_factors"):
         st.info("No explanation is available for this prediction yet.")
         return
@@ -100,14 +102,22 @@ def collect_analytics_images(reports_dir: Path = REPORTS_DIR) -> list[tuple[str,
         images.append((img.stem.removeprefix("eda_").replace("_", " "), img))
     shap_chart = reports_dir / "shap_summary.png"
     if shap_chart.is_file():
-        images.append(("Global SHAP Explanation on Test 2025 (TV4)", shap_chart))
+        images.append(("Global Feature Importance on Test 2025 (Occlusion — TV4)", shap_chart))
     return images
 
 
 def show_analytics() -> None:
     images = collect_analytics_images(REPORTS_DIR)
     reports = [
-        ("Model Comparison (IMDb Features — TV3)", REPORTS_DIR / "model_comparison.csv"),
+        ("Model Comparison on Test 2025 (TV3 / TV4)", REPORTS_DIR / "model_comparison.csv"),
+        (
+            "Test 2025 Slice Audit (Votes, Debut, Genre — TV4)",
+            REPORTS_DIR / "test_2025_slices.csv",
+        ),
+        (
+            "Top-20 Largest Prediction Errors on Test 2025 (TV4)",
+            REPORTS_DIR / "top20_errors_test2025.csv",
+        ),
         (
             "Rating Stability Audit by numVotes (TV2)",
             REPORTS_DIR / "cohort_threshold_audit.csv",
@@ -137,30 +147,54 @@ def show_analytics() -> None:
             st.error(f"Could not read {path.name}: {exc}")
 
 
-def coverage_status(row: Any) -> str:
+def coverage_status(row: Any, *, min_num_votes: int = 100) -> str:
     actual = row.get("actual_rating")
     lower, upper = row.get("ci_lower"), row.get("ci_upper")
     if pd.isna(actual):
         return "No actual rating yet"
+
+    votes = row.get("actual_num_votes")
+    eligible = row.get("prospective_eligible")
+    if eligible is not None and not pd.isna(eligible) and not bool(eligible):
+        if votes is not None and not pd.isna(votes) and int(votes) < min_num_votes:
+            return "Pending (< 100 votes)"
+        return "Historical snapshot (pre-prediction)"
+    if votes is not None and not pd.isna(votes) and int(votes) < min_num_votes:
+        return "Pending (< 100 votes)"
+
     if pd.isna(lower) or pd.isna(upper):
         return "No prediction interval"
     return "Within interval" if lower <= actual <= upper else "Outside interval"
 
 
-def summarize_tracking_metrics(history: pd.DataFrame) -> dict[str, Any]:
-    """Compute 4 KPIs for the Live Tracking tab (total, with actual, coverage %, live MAE)."""
+def summarize_tracking_metrics(
+    history: pd.DataFrame, *, min_num_votes: int = 100
+) -> dict[str, Any]:
+    """Compute 4 KPIs for Live Tracking aligned with TV4 prospective evaluation rules."""
     total = int(len(history))
     if total == 0 or "actual_rating" not in history.columns:
         return {"total": total, "with_actual": 0, "coverage_pct": None, "live_mae": None}
 
     actuals = pd.to_numeric(history["actual_rating"], errors="coerce")
-    has_actual = actuals.notna()
-    with_actual = int(has_actual.sum())
+    eligible_mask = actuals.notna()
+    if "prospective_eligible" in history.columns:
+        eligible_mask &= history["prospective_eligible"].fillna(False).astype(bool)
+    elif "actual_num_votes" in history.columns:
+        votes = pd.to_numeric(history["actual_num_votes"], errors="coerce").fillna(0)
+        eligible_mask &= votes >= min_num_votes
+
+    sub = history.loc[eligible_mask].copy()
+    if "imdb_id" in sub.columns or "tconst" in sub.columns:
+        id_col = "imdb_id" if "imdb_id" in sub.columns else "tconst"
+        if "predicted_at" in sub.columns:
+            sub = sub.sort_values("predicted_at", ascending=False, na_position="last")
+        sub = sub.drop_duplicates(subset=[id_col], keep="first")
+
+    with_actual = int(len(sub))
     if with_actual == 0:
         return {"total": total, "with_actual": 0, "coverage_pct": None, "live_mae": None}
 
-    sub = history.loc[has_actual]
-    statuses = sub.apply(coverage_status, axis=1)
+    statuses = sub.apply(lambda row: coverage_status(row, min_num_votes=min_num_votes), axis=1)
     valid_ci = statuses.isin(["Within interval", "Outside interval"])
     coverage_pct = (
         round(float((statuses.loc[valid_ci] == "Within interval").mean() * 100.0), 1)
@@ -171,10 +205,11 @@ def summarize_tracking_metrics(history: pd.DataFrame) -> dict[str, Any]:
     live_mae = None
     if "y_hat" in sub.columns:
         preds = pd.to_numeric(sub["y_hat"], errors="coerce")
-        valid_err = preds.notna() & actuals.loc[has_actual].notna()
+        sub_actuals = pd.to_numeric(sub["actual_rating"], errors="coerce")
+        valid_err = preds.notna() & sub_actuals.notna()
         if valid_err.any():
             live_mae = round(
-                float((preds.loc[valid_err] - actuals.loc[has_actual].loc[valid_err]).abs().mean()),
+                float((preds.loc[valid_err] - sub_actuals.loc[valid_err]).abs().mean()),
                 3,
             )
 
@@ -255,9 +290,13 @@ def _render_tracking_tab() -> None:
             return
 
         kpis = summarize_tracking_metrics(history)
+        st.caption(
+            "Prospective KPIs match TV4 rules: unique movies with a snapshot dated on or after "
+            "prediction and at least 100 votes (historical/low-vote rows stay visible below)."
+        )
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Total Predictions", str(kpis["total"]))
-        c2.metric("With Actual Rating", str(kpis["with_actual"]))
+        c2.metric("Eligible Actuals (≥100 votes)", str(kpis["with_actual"]))
         c3.metric(
             "Empirical Coverage (80%)",
             f"{kpis['coverage_pct']:.1f}%" if kpis["coverage_pct"] is not None else "—",

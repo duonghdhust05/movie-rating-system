@@ -15,6 +15,7 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 
+from movierating.config import settings
 from movierating.ingestion.ondemand import fetch_movie_ondemand
 from movierating.preparation.transformer import FeatureTransformer
 from movierating.schemas import (
@@ -356,12 +357,13 @@ def _build_feature_warnings(feature_row: pd.DataFrame) -> list[str]:
     warnings: list[str] = []
     if int(row.get("is_debut_director", 0)) == 1:
         warnings.append(
-            "Dao dien moi (chua co lich su phim truoc do trong cohort): do bat dinh co the cao hon."
+            "Debut director (no prior movie history in cohort): "
+            "prediction uncertainty may be higher."
         )
     if int(row.get("is_debut_cast", 0)) == 1:
-        warnings.append("Dan dien vien chinh chua co lich su phim truoc do trong cohort.")
+        warnings.append("Lead cast has no prior movie history in cohort.")
     if pd.isna(row.get("runtime_minutes")):
-        warnings.append("Thieu thong tin thoi luong phim (runtime_minutes).")
+        warnings.append("Missing movie runtime (runtime_minutes).")
     return warnings
 
 
@@ -401,6 +403,9 @@ class MockPredictionService:
                 "ci_lower": 7.42,
                 "ci_upper": 8.82,
                 "actual_rating": 8.30,
+                "actual_num_votes": 750000,
+                "snapshot_date": "2023-08-01",
+                "prospective_eligible": True,
                 "model_version": "mock-v0.1",
             }
         ]
@@ -430,7 +435,7 @@ class MockPredictionService:
             ],
             model_version="mock-v0.1",
             data_source="mock_service",
-            warnings=["Dang chay che do Mock (USE_MOCK=true) de phat trien song song."],
+            warnings=["Running in Mock mode (USE_MOCK=true) for parallel development."],
         )
         self._history.insert(
             0,
@@ -442,6 +447,9 @@ class MockPredictionService:
                 "ci_lower": response.confidence_interval.lower,
                 "ci_upper": response.confidence_interval.upper,
                 "actual_rating": None,
+                "actual_num_votes": None,
+                "snapshot_date": None,
+                "prospective_eligible": False,
                 "model_version": response.model_version,
             },
         )
@@ -639,10 +647,12 @@ class RealPredictionService:
             WITH latest_ratings AS (
                 SELECT
                     tconst,
+                    snapshot_date,
                     average_rating,
                     num_votes,
                     ROW_NUMBER() OVER (PARTITION BY tconst ORDER BY snapshot_date DESC) AS rn
                 FROM rating_snapshots
+                WHERE average_rating IS NOT NULL AND num_votes IS NOT NULL
             )
             SELECT
                 p.prediction_id,
@@ -655,6 +665,14 @@ class RealPredictionService:
                 p.ci_upper,
                 r.average_rating AS actual_rating,
                 r.num_votes AS actual_num_votes,
+                r.snapshot_date AS actual_snapshot_date,
+                COALESCE(
+                    r.average_rating IS NOT NULL
+                    AND r.num_votes IS NOT NULL
+                    AND r.num_votes >= ?
+                    AND CAST(p.predicted_at AS DATE) <= r.snapshot_date,
+                    FALSE
+                ) AS prospective_eligible,
                 p.model_version,
                 p.data_source
             FROM predictions AS p
@@ -663,13 +681,14 @@ class RealPredictionService:
             ORDER BY p.predicted_at DESC
             LIMIT ?
             """,
-            [int(limit)],
+            [int(settings.MIN_NUM_VOTES), int(limit)],
         ).fetchall()
 
         history: list[dict[str, Any]] = []
         for row in rows:
             as_of_val = row[3]
             pred_at_val = row[4]
+            snap_val = row[10]
             history.append(
                 {
                     "prediction_id": row[0],
@@ -686,8 +705,14 @@ class RealPredictionService:
                     "ci_upper": float(row[7]),
                     "actual_rating": float(row[8]) if row[8] is not None else None,
                     "actual_num_votes": int(row[9]) if row[9] is not None else None,
-                    "model_version": row[10],
-                    "data_source": row[11],
+                    "snapshot_date": (
+                        snap_val.isoformat() if hasattr(snap_val, "isoformat") else str(snap_val)
+                    )
+                    if snap_val is not None
+                    else None,
+                    "prospective_eligible": bool(row[11]),
+                    "model_version": row[12],
+                    "data_source": row[13],
                 }
             )
         return history

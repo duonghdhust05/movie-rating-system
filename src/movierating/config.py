@@ -29,7 +29,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    DATABASE_URL: str = "duckdb:///data/movierating.duckdb"
+    DATABASE_URL: str = "duckdb:///data/processed/movierating.duckdb"
     RAW_DIR: Path = Path("data/raw")
     SAMPLE_DIR: Path = Path("data/sample")
     PROCESSED_DIR: Path = Path("data/processed")

@@ -93,6 +93,58 @@ def test_real_service_e2e_veteran_predict_persists_and_joins_history(tmp_path: P
         assert history[0]["y_hat"] == pytest.approx(7.65)
         assert history[0]["actual_rating"] == pytest.approx(7.6)
         assert history[0]["actual_num_votes"] == 300
+        assert history[0]["snapshot_date"] == "2025-01-01"
+        assert history[0]["prospective_eligible"] is False
+    finally:
+        conn.close()
+
+
+def test_real_service_history_prospective_eligibility_matches_tv4_rules(tmp_path: Path) -> None:
+    """[E2E-TV5-04] get_history() flags eligible vs low-vote vs pre-prediction snapshots."""
+    conn = seed_transformer_db()
+    try:
+        transformer = FeatureTransformer(
+            processed_dir=tmp_path / "processed",
+            models_dir=tmp_path / "models",
+            reports_dir=tmp_path / "reports",
+        )
+        transformer.fit_transform_batch(conn)
+
+        conn.executemany(
+            "INSERT INTO movies_raw VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("tt_elig_2026", "Eligible 2026", "Eligible 2026", 2026, 115, "Drama"),
+                ("tt_low_votes_2026", "Low Votes 2026", "Low Votes 2026", 2026, 100, "Drama"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO rating_snapshots VALUES (?, CAST(? AS DATE), ?, ?)",
+            [
+                ("tt_elig_2026", "2099-01-01", 7.9, 250),
+                ("tt_low_votes_2026", "2099-01-01", 8.5, 45),
+            ],
+        )
+
+        service = RealPredictionService(
+            db_conn=conn,
+            models_dir=tmp_path / "models",
+            predictor=_StubModelPredictor(),
+        )
+        service.startup()
+        service.predict(PredictRequest(imdb_id="tt_val_2024"))
+        service.predict(PredictRequest(imdb_id="tt_low_votes_2026"))
+        service.predict(PredictRequest(imdb_id="tt_elig_2026"))
+
+        by_id = {row["imdb_id"]: row for row in service.get_history(limit=10)}
+        assert by_id["tt_elig_2026"]["prospective_eligible"] is True
+        assert by_id["tt_elig_2026"]["snapshot_date"] == "2099-01-01"
+        assert by_id["tt_elig_2026"]["actual_num_votes"] == 250
+
+        assert by_id["tt_low_votes_2026"]["prospective_eligible"] is False
+        assert by_id["tt_low_votes_2026"]["actual_num_votes"] == 45
+
+        assert by_id["tt_val_2024"]["prospective_eligible"] is False
+        assert by_id["tt_val_2024"]["snapshot_date"] == "2025-01-01"
     finally:
         conn.close()
 
@@ -125,8 +177,8 @@ def test_real_service_emits_debut_and_missing_runtime_warnings(tmp_path: Path) -
         resp = service.predict(PredictRequest(imdb_id="tt_debut_2026"))
 
         assert len(resp.warnings) == 3
-        assert any("Dao dien moi" in w for w in resp.warnings)
-        assert any("Dan dien vien chinh" in w for w in resp.warnings)
+        assert any("Debut director" in w for w in resp.warnings)
+        assert any("Lead cast" in w for w in resp.warnings)
         assert any("runtime_minutes" in w for w in resp.warnings)
     finally:
         conn.close()
