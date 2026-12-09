@@ -36,6 +36,8 @@ dependencies = [
     "streamlit>=1.36",
     "altair>=5.0",
     "joblib>=1.4",
+    "selenium>=4.54.0",
+    "beautifulsoup4>=4.15.0",
 ]
 
 [project.optional-dependencies]

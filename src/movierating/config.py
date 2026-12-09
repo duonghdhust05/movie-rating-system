@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     ENABLE_TMDB_FALLBACK: bool = False
     TMDB_API_KEY: str = ""
 
+    # Cau hinh pipeline IMDb-only Selenium moi (TV1)
+    IMDB_ONLY_DATABASE_URL: str = "duckdb:///data/movierating_imdb_only.duckdb"
+    IMDB_WEB_RAW_DIR: Path = Path("data/raw/imdb_web")
+    IMDB_WEB_DELAY_SECONDS: float = 3.0
+    IMDB_WEB_AUTHORIZED: bool = False
+
     # MLflow & API (TV4 & TV5)
     MLFLOW_TRACKING_URI: str = "sqlite:///mlflow.db"
     MLFLOW_EXPERIMENT_NAME: str = "movie-rating-2026"
