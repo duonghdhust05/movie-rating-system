@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 from pydantic import ValidationError
 
-from movierating.config import FORBIDDEN_LEAKAGE_COLUMNS, settings
+from movierating.config import FORBIDDEN_LEAKAGE_COLUMNS, Settings, settings
 from movierating.schemas import (
     ConfidenceInterval,
     PredictRequest,
@@ -18,6 +18,7 @@ pytestmark = pytest.mark.contract
 
 
 def test_default_settings_pre_wave0() -> None:
+    assert Settings(_env_file=None).DATABASE_URL == "duckdb:///data/processed/movierating.duckdb"
     assert settings.PREDICTION_OFFSET_DAYS == 0
     assert settings.MIN_NUM_VOTES == 100
     assert settings.ENABLE_TMDB_FALLBACK is False

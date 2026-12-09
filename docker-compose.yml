@@ -28,9 +28,11 @@ services:
       - PREDICTION_OFFSET_DAYS=${PREDICTION_OFFSET_DAYS:-0}
       - MIN_NUM_VOTES=${MIN_NUM_VOTES:-100}
       - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - HF_HOME=/root/.cache/huggingface
     volumes:
       - ./data:/app/data
       - ./models:/app/models
+      - ./.cache/huggingface:/root/.cache/huggingface
     depends_on:
       mlflow:
         condition: service_healthy
@@ -39,7 +41,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 15s
+      start_period: 120s
 
   ui:
     build: .

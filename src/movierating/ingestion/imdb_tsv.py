@@ -111,9 +111,7 @@ def ingest_imdb_to_db(
     snap_date = snapshot_date or date.today()
     ensure_schema(db_conn)
 
-    read_tsv_opts = (
-        "delim='\t', header=true, nullstr='\\N', quote='', escape='', all_varchar=true"
-    )
+    read_tsv_opts = "delim='\t', header=true, nullstr='\\N', quote='', escape='', all_varchar=true"
 
     # Stage filtered movies first so downstream tables only ingest relevant records.
     db_conn.execute(

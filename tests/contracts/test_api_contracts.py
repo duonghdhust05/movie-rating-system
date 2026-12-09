@@ -9,7 +9,11 @@ from fastapi.testclient import TestClient
 from movierating.ingestion.ondemand import MovieNotFoundError
 from movierating.schemas import PredictRequest, PredictResponse
 from movierating.serving import api as api_module
-from movierating.serving.service import ServiceNotReadyError
+from movierating.serving.service import (
+    IMDbRatingPredictorAdapter,
+    RealPredictionService,
+    ServiceNotReadyError,
+)
 
 pytestmark = pytest.mark.contract
 
@@ -135,3 +139,100 @@ def test_ui_coverage_status_and_tracking_helpers(tmp_path: Path) -> None:
     (tmp_path / "shap_summary.png").write_bytes(b"png")
     names = [path.name for _, path in collect_analytics_images(tmp_path)]
     assert names == ["cohort_threshold_audit.png", "eda_genres.png", "shap_summary.png"]
+
+
+def test_create_service_auto_attaches_handover_adapter_when_use_mock_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handover_dir = tmp_path / "IMDb_Model_Handover"
+    handover_dir.mkdir()
+    (handover_dir / "E02_Jina_TabM.pt").write_bytes(b"stub")
+
+    monkeypatch.setattr(api_module.settings, "USE_MOCK", False)
+    monkeypatch.setattr(api_module.settings, "MODELS_DIR", tmp_path)
+
+    service = api_module.create_service()
+    assert isinstance(service, RealPredictionService)
+    assert isinstance(service._predictor, IMDbRatingPredictorAdapter)
+    assert service._predictor._experiment == "E02_Jina_TabM"
+    assert service._predictor._model_dir == handover_dir
+
+
+def test_ui_tracking_filters_ineligible_and_deduplicates_per_movie() -> None:
+    from ui.app import coverage_status, summarize_tracking_metrics
+
+    assert (
+        coverage_status(
+            {
+                "actual_rating": 7.5,
+                "actual_num_votes": 40,
+                "prospective_eligible": False,
+                "ci_lower": 7.0,
+                "ci_upper": 8.0,
+            }
+        )
+        == "Pending (< 100 votes)"
+    )
+    assert (
+        coverage_status(
+            {
+                "actual_rating": 7.5,
+                "actual_num_votes": 500,
+                "prospective_eligible": False,
+                "ci_lower": 7.0,
+                "ci_upper": 8.0,
+            }
+        )
+        == "Historical snapshot (pre-prediction)"
+    )
+
+    history = pd.DataFrame(
+        [
+            {
+                "imdb_id": "tt_elig",
+                "predicted_at": "2026-12-09T10:00:00",
+                "y_hat": 5.0,
+                "ci_lower": 4.0,
+                "ci_upper": 6.0,
+                "actual_rating": 7.8,
+                "actual_num_votes": 250,
+                "prospective_eligible": True,
+            },
+            {
+                "imdb_id": "tt_elig",
+                "predicted_at": "2026-12-09T12:00:00",
+                "y_hat": 7.6,
+                "ci_lower": 6.4,
+                "ci_upper": 8.8,
+                "actual_rating": 7.8,
+                "actual_num_votes": 250,
+                "prospective_eligible": True,
+            },
+            {
+                "imdb_id": "tt_low",
+                "predicted_at": "2026-12-09T12:05:00",
+                "y_hat": 7.0,
+                "ci_lower": 5.8,
+                "ci_upper": 8.2,
+                "actual_rating": 9.0,
+                "actual_num_votes": 30,
+                "prospective_eligible": False,
+            },
+            {
+                "imdb_id": "tt_stale",
+                "predicted_at": "2026-12-09T12:10:00",
+                "y_hat": 8.0,
+                "ci_lower": 6.8,
+                "ci_upper": 9.2,
+                "actual_rating": 8.3,
+                "actual_num_votes": 10000,
+                "prospective_eligible": False,
+            },
+        ]
+    )
+    assert summarize_tracking_metrics(history) == {
+        "total": 4,
+        "with_actual": 1,
+        "coverage_pct": 100.0,
+        "live_mae": 0.2,
+    }

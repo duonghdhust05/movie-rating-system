@@ -65,9 +65,7 @@ def run_rating_snapshot_job(
         raise FileNotFoundError(f"Missing IMDb ratings TSV file: {ratings_path}")
 
     snap_date = snapshot_date or date.today()
-    read_tsv_opts = (
-        "delim='\t', header=true, nullstr='\\N', quote='', escape='', all_varchar=true"
-    )
+    read_tsv_opts = "delim='\t', header=true, nullstr='\\N', quote='', escape='', all_varchar=true"
     db_conn.execute(
         f"""
         INSERT OR REPLACE INTO rating_snapshots

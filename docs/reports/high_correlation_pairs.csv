@@ -1,0 +1,4 @@
+feature_1,feature_2,correlation,overlap_samples
+director_prev_movies_count,is_debut_director,-0.9789428216257952,42654
+director_age,writer_age,0.8522747076544792,10958
+cast_top3_avg_age,cast_top3_max_age,0.8969935611919757,30604
