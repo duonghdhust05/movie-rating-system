@@ -65,9 +65,7 @@ def run_rating_snapshot_job(
         raise FileNotFoundError(f"Missing IMDb ratings TSV file: {ratings_path}")
 
     snap_date = snapshot_date or date.today()
-    read_tsv_opts = (
-        "delim='\t', header=true, nullstr='\\N', quote='', escape='', all_varchar=true"
-    )
+    read_tsv_opts = "delim='\t', header=true, nullstr='\\N', quote='', escape='', all_varchar=true"
     db_conn.execute(
         f"""
         INSERT OR REPLACE INTO rating_snapshots
@@ -101,16 +99,50 @@ def run_rating_snapshot_job(
 
 
 def main() -> None:
-    """CLI entrypoint: uv run python -m movierating.ingestion.snapshot_job."""
+    """CLI defaults to web refresh; legacy TSV mode requires an explicit choice."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     parser = argparse.ArgumentParser(description="Update rating_snapshots for tracked movies")
     parser.add_argument("--db-url", type=str, default=None)
-    parser.add_argument("--raw-dir", type=Path, default=settings.RAW_DIR)
-    parser.add_argument("--no-download", action="store_true")
+    parser.add_argument("--raw-dir", type=Path)
+    parser.add_argument("--source", choices=("web", "tsv"), default=None)
+    parser.add_argument("--no-download", action="store_true", help="Legacy local TSV mode")
+    parser.add_argument("--authorized", action="store_true")
+    parser.add_argument("--visible", action="store_true")
+    parser.add_argument("--interactive-verification", action="store_true")
+    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--interval-days", type=int, default=1)
     args = parser.parse_args()
+
+    source = args.source or ("tsv" if args.no_download else "web")
+    if source == "web":
+        if args.no_download:
+            parser.error("--no-download applies only to legacy TSV mode")
+        if not args.authorized:
+            parser.error("Web refresh requires --authorized")
+        if args.interactive_verification and not args.visible:
+            parser.error("Interactive verification requires --visible")
+        from movierating.ingestion.imdb_web_refresh import run_web_snapshot_job
+
+        conn = get_connection(args.db_url)
+        try:
+            report = run_web_snapshot_job(
+                conn,
+                authorized=True,
+                limit=args.limit,
+                interval_days=args.interval_days,
+                raw_dir=args.raw_dir,
+                headless=not args.visible,
+                interactive_verification=args.interactive_verification,
+            )
+            logger.info("Web snapshot report: %s", report)
+        finally:
+            conn.close()
+        if report["status"] not in {"ok", "no_due"}:
+            raise SystemExit(2)
+        return
 
     init_db(args.db_url)
     conn = get_connection(args.db_url)

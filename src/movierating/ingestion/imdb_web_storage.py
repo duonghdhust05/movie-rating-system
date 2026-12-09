@@ -516,7 +516,7 @@ def _execute_atomic_ingest(
                     ),
                     birth_year = COALESCE(excluded.birth_year, people_raw.birth_year),
                     primary_profession = COALESCE(
-                        excluded.primary_profession, people_raw.primary_profession
+                        people_raw.primary_profession, excluded.primary_profession
                     )
                 """,
                 batches["people_rows"],
