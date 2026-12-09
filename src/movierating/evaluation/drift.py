@@ -9,6 +9,8 @@ import pandas as pd
 from scipy.stats import ks_2samp
 
 DEFAULT_ALPHA = 0.05
+# Voi n hang nghin mau, p-value gan nhu luon < 0.05: dung KS statistic lam muc do (effect size).
+KS_SEVERITY_THRESHOLDS: tuple[tuple[float, str], ...] = ((0.2, "high"), (0.1, "moderate"))
 
 # 10 bien lien tuc thuc co trong bang chuan 45 cot (HANDOVER_CHECKLIST TV4-5).
 DRIFT_FEATURES: tuple[str, ...] = (
@@ -23,6 +25,14 @@ DRIFT_FEATURES: tuple[str, ...] = (
     "cast_top3_min_age",
     "cast_top3_max_age",
 )
+
+
+def ks_severity(ks_stat: float) -> str:
+    """Phan loai muc do drift theo KS statistic: high >= 0.2, moderate >= 0.1, con lai low."""
+    for threshold, label in KS_SEVERITY_THRESHOLDS:
+        if ks_stat >= threshold:
+            return label
+    return "low"
 
 
 def _clean_numeric(series: pd.Series) -> np.ndarray:
@@ -79,6 +89,7 @@ def compute_feature_drift(
                     "ks_stat": float(result.statistic),
                     "p_value": p_value,
                     "drift": is_drift,
+                    "severity": ks_severity(float(result.statistic)),
                     "status": "ok",
                     "reference_mean": float(ref.mean()),
                     "current_mean": float(cur.mean()),

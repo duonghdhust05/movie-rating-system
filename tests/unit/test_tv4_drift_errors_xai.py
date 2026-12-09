@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from lightgbm import LGBMRegressor
 
-from movierating.evaluation.drift import DRIFT_FEATURES, compute_feature_drift
+from movierating.evaluation.drift import DRIFT_FEATURES, compute_feature_drift, ks_severity
 from movierating.evaluation.error_analysis import export_top_errors
 from movierating.evaluation.xai import build_explainer, explain_single
 
@@ -48,6 +48,16 @@ def test_drift_fails_closed_on_missing_column() -> None:
     df = pd.DataFrame({"a": [1.0, 2.0]})
     with pytest.raises(ValueError, match="Thieu cot"):
         compute_feature_drift(df, df, ["a", "writer_age"])
+
+
+def test_ks_severity_bands() -> None:
+    assert [ks_severity(v) for v in (0.05, 0.1, 0.19, 0.2, 0.37)] == [
+        "low",
+        "moderate",
+        "moderate",
+        "high",
+        "high",
+    ]
 
 
 def test_drift_feature_list_has_ten_continuous_columns() -> None:

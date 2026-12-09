@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -15,6 +16,8 @@ from movierating.evaluation.metrics import relative_improvement, should_promote_
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL_NAME = "movie_rating_lgbm"
+HANDOVER_MODEL_NAME = "movie_rating_tabm_jina"
+HANDOVER_ARTIFACT_PATH = "handover"
 PRODUCTION_ALIAS = "production"
 MODEL_ARTIFACT_NAME = "model"
 _FORBIDDEN_LOWER = frozenset(c.lower() for c in FORBIDDEN_LEAKAGE_COLUMNS) | {"eval_num_votes"}
@@ -76,6 +79,76 @@ def log_model_run(
         for _, path in (artifacts or {}).items():
             mlflow.log_artifact(str(path))
         return run.info.run_id
+
+
+def log_handover_run(
+    handover_dir: Path | str,
+    experiment: str,
+    params: Mapping[str, Any],
+    metrics: Mapping[str, float],
+    *,
+    val_mae: float,
+    baseline_mae: float,
+    model_name: str = HANDOVER_MODEL_NAME,
+    tags: Mapping[str, str] | None = None,
+    min_improvement: float = 0.05,
+    promote: bool = True,
+    client: MlflowClient | None = None,
+) -> dict[str, Any]:
+    """Log goi PyTorch `IMDb_Model_Handover/` cua TV3 len MLflow va chay Model Gate.
+
+    1. Fail-closed: doc `selected_features.json`, tu choi log neu co cot leakage.
+    2. Log params/metrics + toan bo thu muc handover (artifact_path="handover").
+    3. Dang ky model version tro toi artifact handover (khong serialize lai PyTorch).
+    4. Neu promote=True: `promote_to_production()` (>= min_improvement so voi baseline).
+    Tra `{"run_id", "model_version", "promoted", "improvement"}`.
+    """
+    handover = Path(handover_dir)
+    weights = handover / f"{experiment}.pt"
+    features_path = handover / "selected_features.json"
+    missing = [p.name for p in (weights, features_path) if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Goi handover {handover} thieu: {missing}")
+
+    feature_names = json.loads(features_path.read_text(encoding="utf-8"))
+    leaked = find_leakage_columns(feature_names)
+    if leaked:
+        raise ValueError(f"Tu choi log handover: selected_features chua cot gay leakage {leaked}")
+
+    with mlflow.start_run(run_name=experiment) as run:
+        mlflow.log_params({"experiment": experiment, **dict(params)})
+        mlflow.log_metrics({k: float(v) for k, v in metrics.items()})
+        mlflow.set_tags({"owner": "TV4", "model_family": "tabm", **dict(tags or {})})
+        mlflow.log_dict({"feature_names": list(feature_names)}, "feature_names.json")
+        mlflow.log_artifacts(str(handover), artifact_path=HANDOVER_ARTIFACT_PATH)
+        run_id = run.info.run_id
+        source = f"{run.info.artifact_uri.rstrip('/')}/{HANDOVER_ARTIFACT_PATH}"
+
+    client = client or MlflowClient()
+    try:
+        client.get_registered_model(model_name)
+    except Exception:  # chua ton tai -> tao moi
+        client.create_registered_model(model_name)
+    version = client.create_model_version(model_name, source=source, run_id=run_id)
+    client.set_model_version_tag(model_name, version.version, "experiment", experiment)
+
+    promoted = False
+    if promote:
+        promoted = promote_to_production(
+            run_id,
+            val_mae,
+            baseline_mae,
+            model_name,
+            leakage_ok=True,
+            min_improvement=min_improvement,
+            client=client,
+        )
+    return {
+        "run_id": run_id,
+        "model_version": str(version.version),
+        "promoted": promoted,
+        "improvement": relative_improvement(val_mae, baseline_mae),
+    }
 
 
 def _latest_version_for_run(client: MlflowClient, model_name: str, run_id: str) -> str:
