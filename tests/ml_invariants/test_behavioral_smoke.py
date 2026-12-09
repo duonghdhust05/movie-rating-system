@@ -211,11 +211,6 @@ def test_tabm_beats_median_baseline_and_roundtrips_checkpoint(tmp_path: Path) ->
 
 
 @pytest.mark.tv4
-@pytest.mark.xfail(
-    strict=True,
-    raises=NotImplementedError,
-    reason="TODO(TV4): implement build_explainer & explain_single in movierating.evaluation.xai",
-)
 def test_shap_explain_single_matches_prediction() -> None:
     rng = np.random.default_rng(7)
     X = pd.DataFrame(
