@@ -140,7 +140,9 @@ def fetch_movie_ondemand(
                 cast_nconsts.append(str(nconst))
 
         source_row = conn.execute(
-            "SELECT data_source FROM wiki_revisions WHERE tconst = ?", [tconst]
+            "SELECT data_source FROM wiki_revisions "
+            "WHERE tconst = ? AND data_source IN ('imdb_tsv', 'imdb_web')",
+            [tconst],
         ).fetchone()
         # Preserve the legacy source default for catalog rows without provenance.
         data_source = source_row[0] if source_row and source_row[0] else "imdb_tsv"
