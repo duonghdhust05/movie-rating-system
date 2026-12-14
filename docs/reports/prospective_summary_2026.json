@@ -1,0 +1,14 @@
+{
+  "predictions_rows": 11,
+  "predictions_distinct_tconst": 11,
+  "n": 11,
+  "mae": 1.0764545454545453,
+  "rmse": 1.5007127700468927,
+  "r2": -0.21341525069017742,
+  "within_0_5_pct": 36.36363636363637,
+  "within_1_0_pct": 72.72727272727273,
+  "empirical_coverage": 0.8181818181818182,
+  "mean_interval_width": 2.398181818181818,
+  "first_prediction_at": "2026-12-14 17:15:25.591178",
+  "latest_snapshot_date": "2026-12-15 00:00:00"
+}
